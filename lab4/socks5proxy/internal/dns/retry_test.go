@@ -137,3 +137,37 @@ func TestFinishedQueriesRemovedBeforeEarlierDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestTemporarySendErrorsDoNotConsumeAttempts(t *testing.T) {
+	r := &Resolver{pending: make(map[uint16]*Query)}
+	results := []error{syscall.EAGAIN, syscall.EINTR, syscall.ENOBUFS, nil, syscall.EAGAIN, nil}
+	r.sendto = func(int, []byte, int, syscall.Sockaddr) error {
+		err := results[0]
+		results = results[1:]
+		return err
+	}
+	q, err := r.Query("example.test", func([4]byte, error) { t.Fatal("unexpected completion") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{0, 0, 0, 1, 1, 2} {
+		if q.attempts != want {
+			t.Fatalf("attempts=%d, want %d", q.attempts, want)
+		}
+		deadline, ok := r.NextDeadline()
+		if !ok || !deadline.Equal(q.deadline) {
+			t.Fatal("missing deadline")
+		}
+		if len(results) > 0 {
+			r.Expire(deadline.Add(-time.Nanosecond))
+			r.Expire(deadline)
+			delay := queryTimeout
+			if q.waitingSend {
+				delay = sendRetryDelay
+			}
+			if !q.deadline.Equal(deadline.Add(delay)) {
+				t.Fatal("wrong timer after send")
+			}
+		}
+	}
+}

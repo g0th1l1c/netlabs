@@ -26,18 +26,18 @@ type session struct {
 	cfd    int // сокет клиента
 	tfd    int // сокет цели(сайта), -1 пока нет
 	state  state
-	query  *dns.Query
-	port   uint16 // порт цели
-	c2t    buffer // клиент -> цель (на этапе рукопожатия: вход от клиента)
-	t2c    buffer // цель -> клиент (на этапе рукопожатия: ответы клиенту)
-	cEOF   bool   // клиент закрыл свою запись
-	tEOF   bool   // цель закрыла свою запись
-	cShut  bool   // мы закрыли запись клиенту(передали цели)
-	tShut  bool   // мы закрыли запись цели(передали клиенту)
-	cMask  uint32 // события клиента в селекторе, 0 — не зарегистрирован
+	query  *dns.Query //ожидающий dns запрос
+	port   uint16     // порт цели
+	c2t    buffer     // клиент -> цель (на этапе рукопожатия: вход от клиента)
+	t2c    buffer     // цель -> клиент (на этапе рукопожатия: ответы клиенту)
+	cEOF   bool       // клиент закрыл свою запись
+	tEOF   bool       // цель закрыла свою запись
+	cShut  bool       // мы закрыли запись клиенту(передали цели)
+	tShut  bool       // мы закрыли запись цели(передали клиенту)
+	cMask  uint32     // события клиента зарегестрированные в epoll, 0 — не зарегистрирован
 	tMask  uint32
-	failed bool // закрыть после отправки накопленного ответа
-	closed bool
+	failed bool // произошла ошибка, но ещё нужно отправить клиенту ответ об этой ошибке
+	closed bool //сессия закрыта
 }
 
 func newSession(srv *Server, cfd int) {
@@ -60,15 +60,18 @@ func (s *session) onEvent(target bool, ev uint32) {
 
 func (s *session) onClient(ev uint32) {
 	if ev&poller.Hup != 0 {
-		if s.state <= stRequest {
+		if s.state != stRelay {
 			s.close()
 			return
 		}
 		// В этот сокет писать больше нельзя, но из него ещё можно читать.
+		// Отбрасываем только байты в сторону отключившегося клиента.
 		s.cShut = true
 		s.t2c.r = s.t2c.w
+		//клиент мог отправить нам данные непосредственно перед отключением
 		if !s.cEOF && !s.tShut && !s.failed {
-			s.readClient()
+			eof, ok := recv(s.cfd, &s.c2t)
+			s.cEOF = eof || !ok
 		}
 		return
 	}
@@ -95,10 +98,12 @@ func (s *session) onTarget(ev uint32) {
 		}
 	}
 	if ev&poller.Hup != 0 {
+		// Сохраняем t2c: клиент ещё может получить данные от цели.
 		s.tShut = true
 		s.c2t.r = s.c2t.w
 		if !s.tEOF && !s.cShut {
-			s.readTarget()
+			eof, ok := recv(s.tfd, &s.t2c)
+			s.tEOF = eof || !ok
 		}
 		return
 	}
@@ -286,6 +291,10 @@ func (s *session) finishConnect() {
 
 // connected отправляет клиенту успех и переключает сессию в режим пересылки.
 func (s *session) connected() {
+	if s.cShut {
+		s.close()
+		return
+	}
 	var addr [4]byte
 	var port uint16
 	if sa, err := syscall.Getsockname(s.tfd); err == nil {
@@ -322,11 +331,17 @@ func (s *session) update() {
 	if s.state == stRelay { //пересылка данных
 		//браузер завершил отправку данных,уже переслали сайту всё что получили от браузера,ещё не завершали отправку в сокет сайта
 		if s.cEOF && s.c2t.empty() && !s.tShut {
-			syscall.Shutdown(s.tfd, syscall.SHUT_WR) //Запретить дальнейшую отправку данных через этот сокет, но оставить возможность получать данные
+			if err := shutdownWrite(s.tfd); err != nil {
+				s.close()
+				return
+			}
 			s.tShut = true
 		}
 		if s.tEOF && s.t2c.empty() && !s.cShut {
-			syscall.Shutdown(s.cfd, syscall.SHUT_WR)
+			if err := shutdownWrite(s.cfd); err != nil {
+				s.close()
+				return
+			}
 			s.cShut = true
 		}
 		if s.tShut && s.cShut {
@@ -346,6 +361,10 @@ func (s *session) update() {
 	if !s.t2c.empty() {
 		cm |= poller.Out
 	}
+	if cm == 0 && !s.failed && (s.state == stResolving || s.state == stConnecting) {
+		// Даже без места в буфере следим за полным закрытием клиента.
+		cm = poller.Hup
+	}
 	if s.tfd >= 0 {
 		switch s.state {
 		case stConnecting:
@@ -361,6 +380,15 @@ func (s *session) update() {
 	}
 	if !s.setMask(false, cm) || !s.setMask(true, tm) { //применяем маски к epoll
 		s.close()
+	}
+}
+
+func shutdownWrite(fd int) error {
+	for {
+		err := syscall.Shutdown(fd, syscall.SHUT_WR)
+		if err != syscall.EINTR {
+			return err
+		}
 	}
 }
 

@@ -18,10 +18,11 @@ import (
 )
 
 const (
-	queryTimeout = 5 * time.Second // время ожидания ответа перед повторной попыткой
-	maxAttempts  = 3
-	maxPending   = 4096 // предел одновременных запросов
-	maxPacket    = 1500 //размер буфера для приёма DNS-датаграммы
+	queryTimeout   = 5 * time.Second // время ожидания ответа перед повторной попыткой
+	sendRetryDelay = 20 * time.Millisecond
+	maxAttempts    = 3
+	maxPending     = 4096 // предел одновременных запросов
+	maxPacket      = 1500 //размер буфера для приёма DNS-датаграммы
 )
 
 // ошибки резолвинга
@@ -39,22 +40,25 @@ type Callback func(ip [4]byte, err error)
 
 // Query — ожидающий ответа запрос
 type Query struct {
-	name     string
-	id       uint16
-	deadline time.Time //время следующей проверки
-	cb       Callback
-	timer    *list.Element
-	packet   []byte //сохраняем готовый dns пакет чтобы повторить отправку если надо
-	attempts int
+	name        string
+	id          uint16
+	deadline    time.Time //время следующей проверки
+	cb          Callback
+	timer       *list.Element
+	waitingSend bool
+	packet      []byte //сохраняем готовый dns пакет чтобы повторить отправку если надо
+	attempts    int
 }
 
 // Resolver держит udp-сокет и очередь запросов
 type Resolver struct {
-	fd      int
-	server  syscall.SockaddrInet4 //адрес dns сервака
-	pending map[uint16]*Query     //словарь запросов
-	queue   list.List             //очередь запросов, в порядке дедлайнов
-	buf     []byte
+	fd        int
+	server    syscall.SockaddrInet4 //адрес dns сервака
+	pending   map[uint16]*Query     //словарь запросов
+	queue     list.List             //очередь запросов, в порядке дедлайнов
+	sendQueue list.List             // очередь временно не отправленных пакетов
+	sendto    func(int, []byte, int, syscall.Sockaddr) error
+	buf       []byte
 }
 
 // New создаёт неблокирующийся UDP-сокет для указанного адреса и порта DNS
@@ -70,6 +74,7 @@ func New(server syscall.SockaddrInet4) (*Resolver, error) {
 	return &Resolver{
 		fd:      fd,
 		server:  server,
+		sendto:  syscall.Sendto,
 		pending: make(map[uint16]*Query),
 		buf:     make([]byte, maxPacket),
 	}, nil
@@ -123,21 +128,37 @@ func (r *Resolver) Query(name string, cb Callback) (*Query, error) {
 		return nil, err
 	}
 	r.pending[id] = q
-	q.timer = r.queue.PushBack(q)
+	r.schedule(q)
 	return q, nil
 }
 
 // attempt отправляет одну датаграмму; ожидание ответа выполняет селектор.
 func (r *Resolver) attempt(q *Query, now time.Time) error {
-	q.attempts++
-	q.deadline = now.Add(queryTimeout)
-	err := syscall.Sendto(r.fd, q.packet, 0, &r.server)
-	//0 - флаги отправки
-	// Временная невозможность отправки тоже расходует попытку
-	if err == syscall.EAGAIN || err == syscall.EINTR || err == syscall.ENOBUFS {
+	switch err := r.sendto(r.fd, q.packet, 0, &r.server); err {
+	case nil:
+		q.attempts++
+		q.waitingSend = false
+		q.deadline = now.Add(queryTimeout)
 		return nil
+	case syscall.EAGAIN, syscall.EINTR, syscall.ENOBUFS:
+		// Ждём через epoll, даже если UDP-сокет уже считается готовым к записи.
+		q.waitingSend = true
+		q.deadline = now.Add(sendRetryDelay)
+		return nil
+	default:
+		return err
 	}
-	return err
+}
+
+func (r *Resolver) timerQueue(q *Query) *list.List {
+	if q.waitingSend {
+		return &r.sendQueue
+	}
+	return &r.queue
+}
+
+func (r *Resolver) schedule(q *Query) {
+	q.timer = r.timerQueue(q).PushBack(q)
 }
 
 // Cancel отменяет запрос, колбэк не будет вызван
@@ -145,7 +166,7 @@ func (r *Resolver) Cancel(q *Query) {
 	if q == nil || q.timer == nil || r.pending[q.id] != q {
 		return
 	}
-	r.queue.Remove(q.timer)
+	r.timerQueue(q).Remove(q.timer)
 	delete(r.pending, q.id)
 	q.timer = nil
 	q.cb = nil
@@ -162,12 +183,12 @@ func (r *Resolver) HandleReadable() {
 	if !ok || sa.Addr != r.server.Addr || sa.Port != r.server.Port {
 		return // ответ не от нашего резолвера
 	}
-	var m dnsmessage.Message
-	if err := m.Unpack(r.buf[:n]); err != nil {
+	m, err := unpackResponse(r.buf[:n])
+	if err != nil {
 		return
 	}
 	q := r.pending[m.ID]
-	if q == nil || !m.Response || len(m.Questions) != 1 {
+	if q == nil || q.attempts == 0 || !m.Response || len(m.Questions) != 1 {
 		return
 	}
 	question := m.Questions[0]
@@ -181,28 +202,44 @@ func (r *Resolver) HandleReadable() {
 
 // Expire повторяет запрос по таймеру; после третьей попытки сообщает тайм-аут.
 func (r *Resolver) Expire(now time.Time) {
-	for front := r.queue.Front(); front != nil; front = r.queue.Front() {
-		q := front.Value.(*Query)
+	for q := r.nextTimer(); q != nil; q = r.nextTimer() {
 		if now.Before(q.deadline) {
 			return
 		}
 		if q.attempts >= maxAttempts {
 			r.complete(q, [4]byte{}, ErrTimeout)
-		} else if err := r.attempt(q, now); err != nil {
-			r.complete(q, [4]byte{}, err)
 		} else {
-			r.queue.MoveToBack(front)
+			queue := r.timerQueue(q)
+			if err := r.attempt(q, now); err != nil {
+				r.complete(q, [4]byte{}, err)
+				continue
+			}
+			queue.Remove(q.timer)
+			r.schedule(q)
 		}
 	}
 }
 
 // NextDeadline возвращает ближайший дедлайн, если есть ожидающие запросы.
 func (r *Resolver) NextDeadline() (time.Time, bool) {
-	front := r.queue.Front()
-	if front == nil {
-		return time.Time{}, false
+	if q := r.nextTimer(); q != nil {
+		return q.deadline, true
 	}
-	return front.Value.(*Query).deadline, true
+	return time.Time{}, false
+}
+
+func (r *Resolver) nextTimer() *Query {
+	var next *Query
+	if front := r.queue.Front(); front != nil {
+		next = front.Value.(*Query)
+	}
+	if front := r.sendQueue.Front(); front != nil {
+		q := front.Value.(*Query)
+		if next == nil || q.deadline.Before(next.deadline) {
+			next = q
+		}
+	}
+	return next
 }
 
 func (r *Resolver) complete(q *Query, ip [4]byte, err error) {
@@ -234,16 +271,41 @@ func buildQuery(id uint16, name string) ([]byte, error) {
 
 // извлечение адреса
 func parseResponse(packet []byte) (uint16, [4]byte, error) {
-	var m dnsmessage.Message
-	if err := m.Unpack(packet); err != nil {
+	m, err := unpackResponse(packet)
+	if err != nil {
 		return 0, [4]byte{}, ErrFormat
 	}
 	ip, err := responseIP(&m)
 	return m.ID, ip, err
 }
 
+func unpackResponse(packet []byte) (dnsmessage.Message, error) {
+	var m dnsmessage.Message
+	if err := m.Unpack(packet); err == nil {
+		return m, nil
+	}
+	// В TC-ответе хвост может быть обрезан после полных записей.
+	var p dnsmessage.Parser
+	header, err := p.Start(packet)
+	if err != nil || !header.Response || !header.Truncated {
+		return dnsmessage.Message{}, ErrFormat
+	}
+	questions, err := p.AllQuestions()
+	if err != nil {
+		return dnsmessage.Message{}, ErrFormat
+	}
+	m = dnsmessage.Message{Header: header, Questions: questions}
+	for {
+		answer, err := p.Answer()
+		if err != nil {
+			return m, nil
+		}
+		m.Answers = append(m.Answers, answer)
+	}
+}
+
 func responseIP(m *dnsmessage.Message) ([4]byte, error) {
-	if !m.Response || m.Truncated {
+	if !m.Response {
 		return [4]byte{}, ErrFormat
 	}
 	switch m.RCode {
@@ -266,6 +328,9 @@ func responseIP(m *dnsmessage.Message) ([4]byte, error) {
 		owner := strings.ToLower(answer.Header.Name.String())
 		switch body := answer.Body.(type) {
 		case *dnsmessage.AResource:
+			if answer.Header.Length != 4 {
+				continue
+			}
 			if _, exists := addresses[owner]; !exists {
 				addresses[owner] = body.A
 			}
@@ -279,6 +344,9 @@ func responseIP(m *dnsmessage.Message) ([4]byte, error) {
 		if !ok {
 			if ip, found := addresses[name]; found {
 				return ip, nil
+			}
+			if m.Truncated {
+				return [4]byte{}, ErrFormat
 			}
 			return [4]byte{}, ErrNotFound
 		}

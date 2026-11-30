@@ -46,7 +46,7 @@ func TestParseResponseCNAMEThenA(t *testing.T) {
 func TestResponseAddressMatchesAliasChain(t *testing.T) {
 	record := func(owner string, body dnsmessage.ResourceBody) dnsmessage.Resource {
 		return dnsmessage.Resource{
-			Header: dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(owner), Class: dnsmessage.ClassINET},
+			Header: dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(owner), Class: dnsmessage.ClassINET, Length: 4},
 			Body:   body,
 		}
 	}
@@ -84,5 +84,34 @@ func TestParseResponseErrors(t *testing.T) {
 	trunc := []byte{0, 1, 0x81, 0x80, 0, 0, 0, 1, 0, 0, 0, 0, 0xc0}
 	if _, _, err := parseResponse(trunc); err != ErrFormat {
 		t.Errorf("обрезанное сообщение: %v", err)
+	}
+}
+
+func TestTruncatedResponse(t *testing.T) {
+	name := dnsmessage.MustNewName("example.test.")
+	m := dnsmessage.Message{
+		Header:    dnsmessage.Header{Response: true, Truncated: true},
+		Questions: []dnsmessage.Question{{Name: name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}},
+		Answers: []dnsmessage.Resource{
+			{Header: dnsmessage.ResourceHeader{Name: name, Class: dnsmessage.ClassINET}, Body: &dnsmessage.AResource{A: [4]byte{1, 2, 3, 4}}},
+			{Header: dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName("other.test."), Class: dnsmessage.ClassINET}, Body: &dnsmessage.AResource{A: [4]byte{9, 9, 9, 9}}},
+		},
+	}
+	full, err := m.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, packet := range [][]byte{full, full[:len(full)-1]} {
+		if _, ip, err := parseResponse(packet); err != nil || ip != [4]byte{1, 2, 3, 4} {
+			t.Fatalf("ip=%v err=%v", ip, err)
+		}
+	}
+	m.Answers = m.Answers[1:]
+	unrelated, err := m.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := parseResponse(unrelated); err != ErrFormat {
+		t.Fatalf("unrelated A in TC response: %v", err)
 	}
 }

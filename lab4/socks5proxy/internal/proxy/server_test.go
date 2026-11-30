@@ -59,6 +59,48 @@ func TestRejectNonzeroReservedByte(t *testing.T) {
 	}
 }
 
+func TestClientHangupBeforeConnect(t *testing.T) {
+	for _, phase := range []state{stResolving, stConnecting} {
+		srv, err := New(0, syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}, Port: 53})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer syscall.Close(srv.lfd)
+		defer syscall.Close(srv.dns.Fd())
+		peer := reviewConnect(t, srv.lfd)
+		defer syscall.Close(peer)
+		if err := srv.accept(); err != nil {
+			t.Fatal(err)
+		}
+		var s *session
+		for _, o := range srv.fds {
+			s = o.s
+		}
+		s.state = phase
+		if phase == stConnecting {
+			s.tfd, err = syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_NONBLOCK, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv.fds[s.tfd] = owner{s: s, target: true}
+		}
+		s.update()
+		events := []poller.Event{{Fd: s.tfd, Events: poller.Out}, {Fd: s.cfd, Events: poller.Hup}}
+		if err := srv.processEvents(events); err != nil {
+			t.Fatal(err)
+		}
+		if !s.closed || s.tfd != -1 || !s.t2c.empty() {
+			t.Fatalf("phase=%v: target or reply survived client hangup", phase)
+		}
+	}
+}
+
+func TestShutdownWriteReportsFailure(t *testing.T) {
+	if err := shutdownWrite(-1); err != syscall.EBADF {
+		t.Fatalf("shutdown error = %v, want EBADF", err)
+	}
+}
+
 func reviewConnect(t *testing.T, lfd int) int {
 	t.Helper()
 	sa, err := syscall.Getsockname(lfd)
