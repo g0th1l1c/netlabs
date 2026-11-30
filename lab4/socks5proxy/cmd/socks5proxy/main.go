@@ -21,7 +21,7 @@ func main() {
 	if err != nil || port < 1 || port > 65535 {
 		log.Fatal("некорректный порт")
 	}
-	var server syscall.SockaddrInet4
+	var server syscall.SockaddrInet4 //адрес днс сервера
 	if len(os.Args) == 3 {
 		server, err = parseResolver(os.Args[2])
 	} else {

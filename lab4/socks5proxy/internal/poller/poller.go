@@ -8,13 +8,13 @@ import "syscall"
 const (
 	In  uint32 = syscall.EPOLLIN //	Сокет готов к чтению
 	Out uint32 = syscall.EPOLLOUT//	Сокет готов к записи
-	Err uint32 = syscall.EPOLLERR	
+	Err uint32 = syscall.EPOLLERR//ошибка с сокетом
 	Hup uint32 = syscall.EPOLLHUP//соединение разорвано/закрыто
 )
 
 // Event — готовое событие дескриптора
 type Event struct {
-	Fd     int
+	Fd     int 
 	Events uint32
 }
 
