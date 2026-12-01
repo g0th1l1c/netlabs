@@ -1,0 +1,5 @@
+/snakes
+/snakes.exe
+*.log
+*.test
+coverage.out
