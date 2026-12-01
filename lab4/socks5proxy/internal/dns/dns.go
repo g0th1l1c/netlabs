@@ -21,6 +21,7 @@ const (
 	queryTimeout   = 5 * time.Second // время ожидания ответа перед повторной попыткой
 	sendRetryDelay = 20 * time.Millisecond
 	maxAttempts    = 3
+	resolveTimeout = maxAttempts*queryTimeout + 3*time.Second
 	maxPending     = 4096 // предел одновременных запросов
 	maxPacket      = 1500 //размер буфера для приёма DNS-датаграммы
 )
@@ -43,6 +44,7 @@ type Query struct {
 	name        string
 	id          uint16
 	deadline    time.Time //время следующей проверки
+	expiresAt   time.Time // общий срок резолвинга, включая ожидание отправки
 	cb          Callback
 	timer       *list.Element
 	waitingSend bool
@@ -123,8 +125,9 @@ func (r *Resolver) Query(name string, cb Callback) (*Query, error) {
 	if err != nil {
 		return nil, err
 	}
-	q := &Query{name: strings.TrimSuffix(name, ".") + ".", id: id, packet: msg, cb: cb}
-	if err := r.attempt(q, time.Now()); err != nil {
+	now := time.Now()
+	q := &Query{name: strings.TrimSuffix(name, ".") + ".", id: id, packet: msg, cb: cb, expiresAt: now.Add(resolveTimeout)}
+	if err := r.attempt(q, now); err != nil {
 		return nil, err
 	}
 	r.pending[id] = q
@@ -139,15 +142,17 @@ func (r *Resolver) attempt(q *Query, now time.Time) error {
 		q.attempts++
 		q.waitingSend = false
 		q.deadline = now.Add(queryTimeout)
-		return nil
 	case syscall.EAGAIN, syscall.EINTR, syscall.ENOBUFS:
 		// Ждём через epoll, даже если UDP-сокет уже считается готовым к записи.
 		q.waitingSend = true
 		q.deadline = now.Add(sendRetryDelay)
-		return nil
 	default:
 		return err
 	}
+	if q.deadline.After(q.expiresAt) {
+		q.deadline = q.expiresAt
+	}
+	return nil
 }
 
 func (r *Resolver) timerQueue(q *Query) *list.List {
@@ -158,7 +163,17 @@ func (r *Resolver) timerQueue(q *Query) *list.List {
 }
 
 func (r *Resolver) schedule(q *Query) {
-	q.timer = r.timerQueue(q).PushBack(q)
+	queue := r.timerQueue(q)
+	// Ограничение общим сроком может поставить дедлайн раньше хвоста очереди.
+	prev := queue.Back()
+	for prev != nil && q.deadline.Before(prev.Value.(*Query).deadline) {
+		prev = prev.Prev()
+	}
+	if prev == nil {
+		q.timer = queue.PushFront(q)
+	} else {
+		q.timer = queue.InsertAfter(q, prev)
+	}
 }
 
 // Cancel отменяет запрос, колбэк не будет вызван
@@ -206,7 +221,7 @@ func (r *Resolver) Expire(now time.Time) {
 		if now.Before(q.deadline) {
 			return
 		}
-		if q.attempts >= maxAttempts {
+		if q.attempts >= maxAttempts || !now.Before(q.expiresAt) {
 			r.complete(q, [4]byte{}, ErrTimeout)
 		} else {
 			queue := r.timerQueue(q)
@@ -335,7 +350,11 @@ func responseIP(m *dnsmessage.Message) ([4]byte, error) {
 				addresses[owner] = body.A
 			}
 		case *dnsmessage.CNAMEResource:
-			aliases[owner] = strings.ToLower(body.CNAME.String())
+			target := strings.ToLower(body.CNAME.String())
+			if previous, ok := aliases[owner]; ok && previous != target {
+				return [4]byte{}, ErrFormat
+			}
+			aliases[owner] = target
 		}
 	}
 	// Длина цепочки ограничена числом CNAME в ответе, в том числе при цикле.
