@@ -171,3 +171,35 @@ func TestTemporarySendErrorsDoNotConsumeAttempts(t *testing.T) {
 		}
 	}
 }
+
+func TestPersistentSendErrorsEndAtOverallDeadline(t *testing.T) {
+	for _, sendErr := range []error{syscall.EAGAIN, syscall.ENOBUFS} {
+		t.Run(sendErr.Error(), func(t *testing.T) {
+			r := &Resolver{pending: make(map[uint16]*Query)}
+			sends, callbacks := 0, 0
+			r.sendto = func(int, []byte, int, syscall.Sockaddr) error {
+				sends++
+				return sendErr
+			}
+			q, err := r.Query("example.test", func(_ [4]byte, err error) {
+				callbacks++
+				if err != ErrTimeout {
+					t.Errorf("error = %v, want ErrTimeout", err)
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Следующий повтор вышел бы за общий срок.
+			r.Expire(q.expiresAt.Add(-time.Millisecond))
+			if d, ok := r.NextDeadline(); !ok || !d.Equal(q.expiresAt) || sends != 2 || callbacks != 0 {
+				t.Fatal("send retry was not capped by the overall deadline")
+			}
+			r.Expire(q.expiresAt)
+			r.Expire(q.expiresAt.Add(time.Second))
+			if sends != 2 || q.attempts != 0 || callbacks != 1 || len(r.pending) != 0 || r.sendQueue.Len() != 0 {
+				t.Fatal("expired query sent again or was not fully removed")
+			}
+		})
+	}
+}

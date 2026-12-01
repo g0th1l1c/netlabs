@@ -63,6 +63,14 @@ func TestResponseAddressMatchesAliasChain(t *testing.T) {
 	if ip, err := responseIP(&m); ip != [4]byte{1, 2, 3, 4} || err != nil {
 		t.Fatalf("ip=%v err=%v", ip, err)
 	}
+	m.Answers = append(m.Answers, record("WWW.test.", &dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName("MID.test.")}))
+	if ip, err := responseIP(&m); ip != [4]byte{1, 2, 3, 4} || err != nil {
+		t.Fatalf("identical CNAME: ip=%v err=%v", ip, err)
+	}
+	m.Answers = append(m.Answers, record("www.test.", &dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName("other.test.")}))
+	if _, err := responseIP(&m); err != ErrFormat {
+		t.Fatalf("conflicting CNAME targets: %v", err)
+	}
 	m.Answers = m.Answers[:1]
 	if _, err := responseIP(&m); err != ErrNotFound {
 		t.Fatalf("unrelated address: %v", err)
