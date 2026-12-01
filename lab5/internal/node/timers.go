@@ -1,0 +1,280 @@
+package node
+
+import (
+	"net"
+	"time"
+
+	"snakes/internal/game"
+	p "snakes/internal/protocol"
+)
+
+func (n *Node) maintenance(now time.Time) {
+	for key, g := range n.games {
+		if now.Sub(g.seen) >= 3*time.Second {
+			delete(n.games, key)
+		}
+	}
+	if now.Sub(n.lastDiscover) >= time.Second {
+		n.lastDiscover = now
+		if n.catalog != nil {
+			m := n.nextMessage(p.Discover)
+			m.GameName = ""
+			m.SenderID = nil
+			n.rawSend(m, n.catalog)
+		}
+	}
+	s := n.s
+	if s == nil {
+		return
+	}
+	if !s.leaving.IsZero() && now.Sub(s.leaving) >= peerTimeout {
+		n.endSession()
+		return
+	}
+	if s.engine != nil {
+		if now.Sub(n.lastAnnounce) >= time.Second {
+			n.announce(nil)
+		}
+		if n.s == nil {
+			return
+		}
+		for _, pl := range append([]p.Player(nil), s.state.Players...) {
+			if pl.ID == s.id {
+				continue
+			}
+			pr := s.peers[endpoint(pl).String()]
+			if pr != nil && now.Sub(pr.lastSeen) >= peerTimeout {
+				n.removePeer(pl.ID)
+				if n.s == nil {
+					return
+				}
+			}
+		}
+		if s.leaving.IsZero() && !now.Before(s.nextTick) {
+			if err := s.engine.Tick(); err != nil {
+				n.fail(err.Error())
+				return
+			}
+			n.syncEngine()
+			n.broadcastState()
+			// A delayed event-loop iteration never produces an unbounded catch-up loop.
+			interval := time.Duration(s.config.StateDelayMS) * time.Millisecond
+			s.nextTick = s.nextTick.Add(interval)
+			if !s.nextTick.After(now) {
+				s.nextTick = now.Add(interval)
+			}
+		}
+	} else {
+		if !s.joinAck || s.config == nil {
+			if now.Sub(s.started) >= 5*time.Second {
+				n.fail("Не удалось получить подтверждение и конфигурацию за 5 секунд")
+				return
+			}
+			if s.config == nil && now.Sub(s.lastConfigDiscover) >= 500*time.Millisecond {
+				m := n.nextMessage(p.Discover)
+				m.GameName = ""
+				m.SenderID = nil
+				n.rawSend(m, s.master)
+				s.lastConfigDiscover = now
+			}
+			if !s.joinAck && now.Sub(s.started) >= peerTimeout {
+				if s.recovering.IsZero() {
+					s.recovering = now
+				}
+				for _, g := range n.games {
+					if g.GameName == s.name && g.Endpoint != s.master.String() {
+						addr, err := net.ResolveUDPAddr("udp4", g.Endpoint)
+						if err != nil {
+							continue
+						}
+						old := s.master.String()
+						s.master = addr
+						s.masterID = 0
+						s.provisionalID = 0
+						cfg := g.Config
+						s.config = &cfg
+						s.state = nil
+						s.started = now
+						s.recovering = time.Time{}
+						for key, q := range s.pending {
+							if q.addr.String() == old {
+								delete(s.pending, key)
+								q.addr = addr
+								q.message.ReceiverID = nil
+								s.pending[pendingKey(addr.String(), q.message.Seq)] = q
+							}
+						}
+						break
+					}
+				}
+				if !s.recovering.IsZero() && now.Sub(s.recovering) >= 3*time.Second {
+					n.fail("Ведущий недоступен, новый анонс игры не найден")
+					return
+				}
+			}
+		}
+		if s.joinAck {
+			if pr := s.peers[s.master.String()]; pr != nil && now.Sub(pr.lastSeen) >= peerTimeout {
+				me := player(s.state, s.id)
+				isDeputy := me != nil && me.Role == p.Deputy
+				if s.announcedRole != nil && s.state != nil && s.roleOrder > s.state.StateOrder {
+					isDeputy = *s.announcedRole == p.Deputy
+				}
+				if isDeputy {
+					n.promote(-1)
+				} else if d := n.deputy(); d != nil && d.ID != s.masterID {
+					n.switchMaster(endpoint(*d), d.ID)
+				} else {
+					n.fail("Связь с ведущим потеряна; доступного заместителя нет")
+				}
+				return
+			}
+		}
+	}
+	if n.s != s {
+		return
+	}
+	for key, q := range s.pending {
+		if now.Sub(q.sent) >= retryDelay {
+			n.rawSend(q.message, q.addr)
+			q.sent = now
+			if n.s == nil {
+				return
+			}
+		}
+		// Rejected pre-registration requests have no peer heartbeat. Keep their
+		// reliable Error replies bounded in time as well as count.
+		if s.engine != nil && s.peers[q.addr.String()] == nil && q.message.Kind == p.ErrorMsg {
+			if now.Sub(q.created) >= peerTimeout {
+				delete(s.pending, key)
+			}
+		}
+	}
+	for _, pr := range s.peers {
+		if now.Sub(pr.lastSent) >= retryDelay {
+			var id int32
+			if s.engine == nil {
+				id = s.masterID
+			} else {
+				for _, pl := range s.state.Players {
+					if sameAddr(endpoint(pl), pr.addr) {
+						id = pl.ID
+						break
+					}
+				}
+			}
+			if id == 0 {
+				continue
+			}
+			m := n.nextMessage(p.Ping)
+			m.ReceiverID = p.ID(id)
+			n.send(m, pr.addr)
+			if n.s == nil {
+				return
+			}
+		}
+	}
+}
+func (n *Node) removePeer(id int32) {
+	s := n.s
+	if s == nil || s.engine == nil {
+		return
+	}
+	pl := player(s.state, id)
+	if pl == nil {
+		return
+	}
+	key := endpoint(*pl).String()
+	delete(s.peers, key)
+	delete(s.statusSeq, id)
+	for k, q := range s.pending {
+		if q.addr.String() == key {
+			delete(s.pending, k)
+		}
+	}
+	if s.engine.RemovePlayer(id) {
+		n.publishState(true)
+	}
+}
+func (n *Node) switchMaster(addr *net.UDPAddr, id int32) {
+	s := n.s
+	if s == nil || sameAddr(addr, s.master) && s.masterID == id {
+		return
+	}
+	old := s.master.String()
+	s.oldMaster = old
+	s.master = addr
+	s.masterID = id
+	delete(s.peers, old)
+	s.peers[addr.String()] = &peer{addr: addr, lastSeen: time.Now()}
+	for key, q := range s.pending {
+		if q.addr.String() == old {
+			delete(s.pending, key)
+			q.addr = addr
+			q.message.ReceiverID = p.ID(id)
+			q.sent = time.Time{}
+			s.pending[pendingKey(addr.String(), q.message.Seq)] = q
+		}
+	}
+}
+func (n *Node) promote(order int32) {
+	s := n.s
+	if s == nil || s.state == nil || s.config == nil {
+		return
+	}
+	e, err := game.Restore(*s.config, *s.state, time.Now().UnixNano())
+	if err != nil {
+		n.fail("Нельзя восстановить игру: " + err.Error())
+		return
+	}
+	oldID := s.masterID
+	oldAddr := s.master.String()
+	e.RemovePlayer(oldID)
+	for i := range e.State.Players {
+		if e.State.Players[i].ID == s.id {
+			e.State.Players[i].Role = p.Master
+		}
+	}
+	s.engine = e
+	s.oldMaster = oldAddr
+	s.master = nil
+	s.masterID = s.id
+	// Retain duplicate responses for this endpoint, including the handoff ACK.
+	s.peers = make(map[string]*peer)
+	for _, pl := range e.State.Players {
+		if pl.ID != s.id {
+			addr := endpoint(pl)
+			s.peers[addr.String()] = &peer{addr: addr, lastSeen: time.Now()}
+		}
+	}
+	requests := s.pending
+	s.pending = make(map[string]*pending)
+	for _, q := range requests {
+		switch q.message.Kind {
+		case p.Steer:
+			e.Steer(s.id, q.message.Direction, q.message.Seq)
+		case p.StatusChange:
+			_, _ = e.SetStatus(s.id, q.message.Status)
+		}
+	}
+	n.assignDeputy()
+	if order > e.State.StateOrder {
+		e.State.StateOrder = order
+	} else if err := e.Bump(); err != nil {
+		n.fail(err.Error())
+		return
+	}
+	n.syncEngine()
+	s.nextTick = time.Now().Add(time.Duration(s.config.StateDelayMS) * time.Millisecond)
+	for _, pl := range s.state.Players {
+		if pl.ID == s.id {
+			continue
+		}
+		m := n.nextMessage(p.RoleChangeMsg)
+		m.ReceiverID = p.ID(pl.ID)
+		m.RoleChange = &p.RoleChange{SenderRole: p.RolePtr(p.Master), ReceiverRole: p.RolePtr(pl.Role), StateOrder: s.state.StateOrder}
+		n.send(m, endpoint(pl))
+	}
+	n.broadcastState()
+	n.announce(nil)
+}
