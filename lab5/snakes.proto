@@ -156,7 +156,13 @@ message GameMessage {
     reserved 14;
     optional string game_name = 17; // Имя игры; обязательно кроме DiscoverMsg и AnnouncementMsg
     // Тип сообщения
+    // Расширение проекта: запрос подрыва ведущему.
+    message DetonateMsg {
+        required int32 target_id = 1;
+        required string code = 2;
+    }
     oneof Type {
+        DetonateMsg detonate = 18;
         PingMsg ping = 2;
         SteerMsg steer = 3;
         AckMsg ack = 4;

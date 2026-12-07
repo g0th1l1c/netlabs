@@ -11,6 +11,15 @@ import (
 
 func (n *Node) command(c Command) error {
 	switch c.Action {
+	case "cheat_unlock":
+		if err := n.requireActive(); err != nil {
+			return err
+		}
+		if c.Code != cheatCode {
+			return fmt.Errorf("неверный чит-код")
+		}
+		n.s.cheatEnabled = true
+		return nil
 	case "create", "join", "server_create":
 		if n.s != nil {
 			return fmt.Errorf("сначала выйдите из текущей игры")
@@ -129,28 +138,26 @@ func (n *Node) command(c Command) error {
 			return err
 		}
 		s := n.s
-		if s.engine == nil {
-			return fmt.Errorf("подрыв доступен только MASTER")
+		if !s.cheatEnabled {
+			return fmt.Errorf("сначала введите чит-код через F8")
 		}
-		if !s.leaving.IsZero() {
-			return fmt.Errorf("передача управления уже началась")
+		if s.blastStatus == "pending" {
+			return fmt.Errorf("дождитесь ответа ведущего")
 		}
-		if c.TargetID == s.id {
-			return fmt.Errorf("выберите соперника")
-		}
-		target := player(s.state, c.TargetID)
-		if target == nil {
-			return fmt.Errorf("соперник уже вышел из игры")
-		}
-		if target.Status != p.Playing {
-			return fmt.Errorf("у соперника нет живой змейки")
-		}
-
-		changed, err := s.engine.SetStatus(c.TargetID, p.Viewing)
-		if err != nil {
+		if err := n.validateBlast(s.id, c.TargetID); err != nil {
 			return err
 		}
-		n.publishState(changed)
+		if s.engine != nil {
+			if err := n.detonate(s.id, c.TargetID); err != nil {
+				return err
+			}
+			s.blastStatus = "done"
+		} else {
+			m := n.nextMessage(p.Detonate)
+			m.ReceiverID, m.TargetID, m.CheatCode = p.ID(s.masterID), c.TargetID, cheatCode
+			s.blastStatus = "pending"
+			n.send(m, s.master)
+		}
 		return nil
 	case "leave":
 		if n.s == nil {

@@ -102,9 +102,12 @@ const (
 	Discover        Kind = 12 //Запрос информации об играх
 	StatusChange    Kind = 15
 	Leave           Kind = 16
+	Detonate        Kind = 18 // Расширение: запрос подрыва ведущему.
 )
 
 type Message struct {
+	CheatCode  string
+	TargetID   int32
 	Seq        int64
 	SenderID   *int32
 	ReceiverID *int32

@@ -135,6 +135,12 @@ func (n *Node) maintenance(now time.Time) {
 		return
 	}
 	for key, q := range s.pending {
+		if q.message.Kind == p.Detonate && now.Sub(q.created) >= 3*time.Second {
+			delete(s.pending, key)
+			s.blastStatus = "error"
+			n.lastError = "Подрыв не подтверждён: ведущий не поддерживает чит или ответ потерян"
+			continue
+		}
 		if now.Sub(q.sent) >= retryDelay {
 			n.rawSend(q.message, q.addr)
 			q.sent = now
@@ -250,6 +256,9 @@ func (n *Node) promote(order int32) {
 	s.pending = make(map[string]*pending)
 	for _, q := range requests {
 		switch q.message.Kind {
+		case p.Detonate:
+			s.blastStatus = "error"
+			n.lastError = "Ведущий сменился; повторите подрыв"
 		case p.Steer:
 			e.Steer(s.id, q.message.Direction, q.message.Seq)
 		case p.StatusChange:

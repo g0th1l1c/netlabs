@@ -229,6 +229,7 @@ func (n *Node) publishView() {
 			phase = "leaving"
 		}
 		v.Session = &SessionView{GameName: s.name, MyID: s.id, Phase: phase, Config: s.config, State: s.state}
+		v.Session.CheatEnabled, v.Session.BlastStatus = s.cheatEnabled, s.blastStatus
 		if !s.joinAck || s.config == nil {
 			v.Session.State = nil
 		}

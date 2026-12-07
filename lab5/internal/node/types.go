@@ -24,6 +24,7 @@ type Options struct {
 }
 type Command struct { //команда пользователя, поступающая из браузера.
 	TargetID  int32       `json:"target_id"`
+	Code      string      `json:"code"`
 	Action    string      `json:"action"`
 	Name      string      `json:"name"`
 	GameName  string      `json:"game_name"`
@@ -32,19 +33,21 @@ type Command struct { //команда пользователя, поступа�
 	Status    p.Status    `json:"status"`
 	Direction p.Direction `json:"direction"`
 }
-type GameEntry struct {//1 обнаруженная игря
+type GameEntry struct { //1 обнаруженная игря
 	Endpoint string `json:"endpoint"`
 	Source   string `json:"source"`
 	p.Announcement
 	seen time.Time
 }
 type SessionView struct {
-	GameName string    `json:"game_name"`
-	MyID     int32     `json:"my_id"`
-	Master   string    `json:"master"` //сетевой адрес ведущего
-	Phase    string    `json:"phase"` //Текущая фаза подключения или игры
-	Config   *p.Config `json:"config"`
-	State    *p.State  `json:"state"`
+	CheatEnabled bool      `json:"cheat_enabled"`
+	BlastStatus  string    `json:"blast_status"`
+	GameName     string    `json:"game_name"`
+	MyID         int32     `json:"my_id"`
+	Master       string    `json:"master"` //сетевой адрес ведущего
+	Phase        string    `json:"phase"`  //Текущая фаза подключения или игры
+	Config       *p.Config `json:"config"`
+	State        *p.State  `json:"state"`
 }
 type View struct {
 	Endpoint string       `json:"endpoint"`
@@ -85,6 +88,8 @@ type peer struct {
 	lastSeen, lastSent time.Time
 }
 type session struct {
+	cheatEnabled                          bool
+	blastStatus                           string
 	name                                  string
 	id, masterID                          int32
 	master                                *net.UDPAddr

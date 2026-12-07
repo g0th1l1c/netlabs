@@ -167,8 +167,9 @@ func TestDetonatePublishesDeathAndAllowsReturn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if err := b.Command(ctx, node.Command{Action: "detonate", TargetID: 1}); err == nil {
-		t.Fatal("non-master used cheat")
+		t.Fatal("чит доступен без активации")
 	}
+	command(t, a, node.Command{Action: "cheat_unlock", Code: "DEIDAROCHKA"})
 	if err := a.Command(ctx, node.Command{Action: "detonate", TargetID: 1}); err == nil {
 		t.Fatal("master targeted self")
 	}
@@ -190,4 +191,54 @@ func TestDetonatePublishesDeathAndAllowsReturn(t *testing.T) {
 	}
 	command(t, b, node.Command{Action: "status", Status: p.Playing})
 	await(t, b, func(v node.View) bool { return status(v) == p.Playing && role(v) == p.Deputy })
+}
+
+func TestTwoPlayersTakeoverPersists(t *testing.T) {
+	for _, graceful := range []bool{true, false} {
+		t.Run(map[bool]string{true: "leave", false: "crash"}[graceful], func(t *testing.T) {
+			a, b := newNode(t), newNode(t)
+			create(t, a)
+			join(t, b, a, p.Playing)
+			await(t, b, func(v node.View) bool { return count(v, 2) && role(v) == p.Deputy })
+			if graceful {
+				command(t, a, node.Command{Action: "leave"})
+			} else {
+				a.Close()
+			}
+			await(t, b, func(v node.View) bool { return count(v, 1) && role(v) == p.Master })
+			time.Sleep(3500 * time.Millisecond)
+			if v := b.Snapshot(); !count(v, 1) || role(v) != p.Master {
+				t.Fatalf("takeover lost: %+v", v)
+			}
+		})
+	}
+}
+
+func TestMulticastSelectedGameHandoff(t *testing.T) {
+	makeNode := func() *node.Node {
+		n, err := node.New(node.Options{Listen: ":0", Catalog: "127.0.0.1:1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(n.Close)
+		return n
+	}
+	a, b := makeNode(), makeNode()
+	create(t, a)
+	catalog := await(t, b, func(v node.View) bool { return len(v.Games) > 0 })
+	for _, g := range catalog.Games {
+		if g.GameName != "integration" {
+			continue
+		}
+		t.Logf("join %s", g.Endpoint)
+		command(t, b, node.Command{Action: "join", Name: "Guest", GameName: g.GameName, Endpoint: g.Endpoint, Status: p.Playing})
+		break
+	}
+	await(t, b, func(v node.View) bool { return count(v, 2) && role(v) == p.Deputy })
+	command(t, a, node.Command{Action: "leave"})
+	await(t, b, func(v node.View) bool { return count(v, 1) && role(v) == p.Master })
+	time.Sleep(3500 * time.Millisecond)
+	if v := b.Snapshot(); !count(v, 1) {
+		t.Fatalf("session lost: %+v", v)
+	}
 }

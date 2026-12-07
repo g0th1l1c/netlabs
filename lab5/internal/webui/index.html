@@ -47,7 +47,7 @@
       <div class="board-footer"><span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> или стрелки · без Enter</span><span class="legend"><i class="food-dot"></i><span id="food-counter">Еда: — / цель —</span></span></div>
       <hr class="divider">
       <div class="controls"><button id="status-button" class="primary session-only">Смотреть / прекратить играть</button><button id="invite-button" class="session-only">Пригласить робота</button><span class="spacer"></span><button id="leave-button" class="danger session-only">Выйти из игры</button><span id="idle-hint" class="small muted">После гибели можно снова войти в игру.</span></div>
-      <div id="cheat-controls" class="controls" style="margin-top:12px" hidden><span class="badge">Чит · только MASTER</span><select id="blast-target" aria-label="Соперник для подрыва" style="width:auto;max-width:100%"></select><button id="blast-button" class="danger">💥 Подорвать</button><span id="blast-result" class="small" role="status"></span></div><div id="pending-text" class="pending-text" style="margin-top:9px" hidden></div>
+      <div id="cheat-controls" class="controls" style="margin-top:12px" hidden><span class="badge">Чит · подрыв</span><select id="blast-target" aria-label="Соперник для подрыва" style="width:auto;max-width:100%"></select><button id="blast-button" class="danger">💥 Подорвать</button><span id="blast-result" class="small" role="status"></span></div><div id="pending-text" class="pending-text" style="margin-top:9px" hidden></div>
     </section>
     <div class="below">
       <section class="panel"><div class="panel-heading"><h2>Участники и очки</h2><span id="player-count" class="small muted">0 / 6</span></div><table class="players"><thead><tr><th scope="col">Игрок</th><th scope="col">Сетевая роль</th><th scope="col">Участие</th><th scope="col">Очки</th></tr></thead><tbody id="players"></tbody></table><p id="players-empty" class="small muted">Здесь появятся участники выбранной игры.</p></section>
@@ -78,8 +78,29 @@ function text(tag,className,value){const el=document.createElement(tag);if(class
 function renderGames(){const games=view?.games||[];const key=JSON.stringify([games,!!view?.session,inputBusy,selectedKey]);if(key===gamesKey)return;gamesKey=key;$('game-count').textContent=games.length+' игр';const box=$('game-list');box.replaceChildren();if(!games.length){box.append(text('div','empty-list','Пока нет доступных игр. Можно создать свою — поиск продолжится автоматически.'));return;}for(const game of games){const card=text('article','game-card'+(selectedKey===gameKey(game)?' selected':''),'');card.append(text('div','game-title',game.game_name));const cfg=game.config||{};const players=game.players||[];const source=/server|internet|course/i.test(game.source||'')?'Сервер курса':(/local|lan|multicast/i.test(game.source||'')?'Локальная сеть':game.source||'Сеть');card.append(text('div','game-meta',`${source} · ${players.length}/6 · ${cfg.width}×${cfg.height} · ${cfg.state_delay_ms} мс`));card.title=game.endpoint;const buttons=text('div','game-actions','');for(const [label,status] of [['Играть',0],['Смотреть',1]]){const b=text('button',status===0?'primary':'',label);b.disabled=!!view.session||inputBusy||players.length>=6||(status===0&&!game.can_join);b.onclick=()=>{try{const name=nameValue('player-name',24);selectedKey=gameKey(game);action({action:'join',name,game_name:game.game_name,endpoint:game.endpoint,status});}catch(error){showError(error.message);}};buttons.append(b);}card.append(buttons);box.append(card);}}
 function renderPlayers(){const session=view?.session,state=session?.state;const list=state?.players||[];const key=JSON.stringify([list,session?.my_id]);if(key===playersKey)return;playersKey=key;const body=$('players');body.replaceChildren();$('players-empty').hidden=list.length>0;$('player-count').textContent=list.length+' / 6';for(const p of [...list].sort((a,b)=>b.score-a.score||a.id-b.id)){const row=document.createElement('tr');const nameCell=document.createElement('td');const dot=text('span','player-color','');dot.style.background=palette[(p.id-1)%palette.length];nameCell.append(dot,text('span','player-name',p.name+(p.id===session.my_id?' · вы':'')+(p.type===1?' · бот':'')));row.append(nameCell,text('td','role',roles[p.role]||'?'),text('td','player-status',p.status===0?'Играет':'Смотрит'),text('td','score',String(p.score)));body.append(row);}}
 function render(){if(!view)return;const s=view.session,p=me();document.body.classList.toggle('in-session',!!s);$('endpoint').textContent=view.endpoint||'';$('catalog-label').textContent=view.catalog||'snakes.ippolitov.me:9193';$('create-button').disabled=!!s||inputBusy;$('create-session-note').hidden=!s;$('player-name').disabled=!!s;for(const input of $('create-fields').querySelectorAll('input,select'))input.disabled=!!s;for(const input of $('direct-form').querySelectorAll('input,select,button'))input.disabled=!!s||inputBusy;$('idle-hint').hidden=!!s;$('leave-button').disabled=inputBusy;$('status-button').disabled=!p||inputBusy||s?.phase!=='active';$('status-button').textContent=p?.status===0?'Смотреть / прекратить играть':'Вернуться к игре';$('invite-button').style.display=p?.role===1?'inline-flex':'none';$('invite-button').disabled=inputBusy;$('session-name').textContent=s?.game_name||'Поле готово к игре';$('my-status').textContent=p?(p.status===0?'Играете':'Наблюдаете'):(s?'Подключение…':'Вне игры');const cfg=s?.config,state=s?.state;$('board-meta').textContent=cfg?`${cfg.width} × ${cfg.height} клеток · ход ${cfg.state_delay_ms} мс · ${p?roles[p.role]+' · ':''}${s.master||''}`:s?'Ожидаем подтверждение и параметры игры…':'Создайте свою игру или выберите доступную';$('food-counter').textContent=cfg&&state?`Еда: ${(state.foods||[]).length} / цель ${cfg.food_static+(state.snakes||[]).length}`:'Еда: — / цель —';const pending=pendingAction?({create:'Создаём игру…',join:'Подключаемся…',server_create:'Создаём игру на сервере…',status:'Отправляем запрос участия…',leave:'Завершаем сессию…',invite_bot:'Приглашаем робота…'}[pendingAction]||'Отправляем команду…'):(s&&s.phase!=='active'?'Ожидаем сеть: '+({joining:'подключение',leaving:'выход',handover:'передача управления'}[s.phase]||s.phase):'');$('pending-text').textContent=pending;$('pending-text').hidden=!pending;$('welcome').hidden=!!state;for(const b of document.querySelectorAll('[data-direction]'))b.disabled=!p||p.status!==0||s?.phase!=='active';renderNotices();renderGames();renderPlayers();renderCheat();drawBoard();}
+document.addEventListener('keydown',async event=>{
+ if(event.code!=='F8'||event.repeat)return;
+ event.preventDefault();
+ if(inputBusy||view?.session?.phase!=='active')return;
+ const code=prompt('Введите чит-код');
+ if(code===null)return;
+ await action({action:'cheat_unlock',code});
+});
+async function waitBlast(session){
+ const deadline=Date.now()+5000;
+ while(Date.now()<deadline){
+  const response=await fetch('/api/state',{signal:AbortSignal.timeout(2000)});
+  if(!response.ok)throw new Error('Не удалось получить подтверждение подрыва');
+  const current=await response.json();
+  if(current.session?.game_name!==session.game_name||current.session?.my_id!==session.my_id)throw new Error('Игра завершена');
+  if(current.session.blast_status==='done')return;
+  if(current.session.blast_status==='error')throw new Error(current.error||'Подрыв не выполнен');
+  await new Promise(resolve=>setTimeout(resolve,100));
+ }
+ throw new Error('Подрыв не подтверждён ведущим');
+}
 function renderCheat(){
- const s=view?.session,available=me()?.role===1&&s?.phase==='active';
+ const s=view?.session,available=s?.cheat_enabled&&s?.phase==='active';
  $('cheat-controls').hidden=!available;
  const targets=(s?.state?.players||[]).filter(p=>p.id!==s.my_id&&p.status===0);
  const key=JSON.stringify(targets.map(p=>[p.id,p.name]));
@@ -94,7 +115,7 @@ $('blast-button').onclick=async()=>{
  const targetID=Number($('blast-target').value),target=view.session.state.players.find(p=>p.id===targetID);
  const blastSession=view.session,blastConfig={...blastSession.config},blastHead=blastSession.state.snakes.find(s=>s.player_id===targetID)?.points[0];
  inputBusy=true;localError='';dismissedError='';render();
- try{await command({action:'detonate',target_id:targetID});if(blastHead&&view?.session?.game_name===blastSession.game_name)SnakeBlast.play({x:blastHead.x||0,y:blastHead.y||0},blastConfig);$('blast-result').textContent='💥 '+target.name+' — змейка подорвана';}
+ try{await command({action:'detonate',target_id:targetID});await waitBlast(blastSession);if(blastHead&&view?.session?.game_name===blastSession.game_name)SnakeBlast.play({x:blastHead.x||0,y:blastHead.y||0},blastConfig);$('blast-result').textContent='💥 '+target.name+' — змейка подорвана';}
  catch(error){showError(error.message);}
  finally{inputBusy=false;render();}
 };

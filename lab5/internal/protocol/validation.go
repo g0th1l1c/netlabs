@@ -183,6 +183,10 @@ func validateMessage(m Message) error {
 		}
 	}
 	switch m.Kind {
+	case Detonate:
+		if m.TargetID <= 0 || m.TargetID == math.MaxInt32 || len(m.CheatCode) > 32 || !utf8.ValidString(m.CheatCode) {
+			return errors.New("неверный запрос подрыва")
+		}
 	case Ping, Ack, Discover, Leave:
 	case Steer:
 		if !validDirection(m.Direction) {
