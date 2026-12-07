@@ -57,7 +57,7 @@ func (n *Node) maintenance(now time.Time) {
 			}
 			n.syncEngine()
 			n.broadcastState()
-			// A delayed event-loop iteration never produces an unbounded catch-up loop.
+
 			interval := time.Duration(s.config.StateDelayMS) * time.Millisecond
 			s.nextTick = s.nextTick.Add(interval)
 			if !s.nextTick.After(now) {
@@ -142,8 +142,7 @@ func (n *Node) maintenance(now time.Time) {
 				return
 			}
 		}
-		// Rejected pre-registration requests have no peer heartbeat. Keep their
-		// reliable Error replies bounded in time as well as count.
+		// Повторы отказа ограничены по времени и числу сообщений.
 		if s.engine != nil && s.peers[q.addr.String()] == nil && q.message.Kind == p.ErrorMsg {
 			if now.Sub(q.created) >= peerTimeout {
 				delete(s.pending, key)
@@ -239,7 +238,7 @@ func (n *Node) promote(order int32) {
 	s.oldMaster = oldAddr
 	s.master = nil
 	s.masterID = s.id
-	// Retain duplicate responses for this endpoint, including the handoff ACK.
+
 	s.peers = make(map[string]*peer)
 	for _, pl := range e.State.Players {
 		if pl.ID != s.id {

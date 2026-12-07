@@ -12,17 +12,18 @@ import (
 	p "snakes/internal/protocol"
 )
 
-const DefaultCatalog = "snakes.ippolitov.me:9193"
+const DefaultCatalog = "snakes.ippolitov.me:9193" //Адрес сервера, у которого можно запрашивать список игр
 const multicastAddress = "239.192.0.4:9193"
 const retryDelay = 100 * time.Millisecond
-const peerTimeout = time.Second
+const peerTimeout = time.Second //таймаут сообщений от участника
 const maxEndpoints = 64
 
 type Options struct {
 	Listen, Catalog  string
 	DisableMulticast bool
 }
-type Command struct {
+type Command struct { //команда пользователя, поступающая из браузера.
+	TargetID  int32       `json:"target_id"`
 	Action    string      `json:"action"`
 	Name      string      `json:"name"`
 	GameName  string      `json:"game_name"`
@@ -31,7 +32,7 @@ type Command struct {
 	Status    p.Status    `json:"status"`
 	Direction p.Direction `json:"direction"`
 }
-type GameEntry struct {
+type GameEntry struct {//1 обнаруженная игря
 	Endpoint string `json:"endpoint"`
 	Source   string `json:"source"`
 	p.Announcement
@@ -40,8 +41,8 @@ type GameEntry struct {
 type SessionView struct {
 	GameName string    `json:"game_name"`
 	MyID     int32     `json:"my_id"`
-	Master   string    `json:"master"`
-	Phase    string    `json:"phase"`
+	Master   string    `json:"master"` //сетевой адрес ведущего
+	Phase    string    `json:"phase"` //Текущая фаза подключения или игры
 	Config   *p.Config `json:"config"`
 	State    *p.State  `json:"state"`
 }
@@ -106,8 +107,7 @@ type session struct {
 	announcedRole                         *p.Role
 }
 
-// Node has one state-owner loop, two fixed UDP readers and one DNS worker.
-// UI requests enter a bounded channel; no goroutine is created per game/peer.
+// Состоянием управляет один цикл; число горутин не зависит от числа игроков.
 type Node struct {
 	opts                       Options
 	conn                       *net.UDPConn
@@ -135,7 +135,7 @@ type Node struct {
 func (n *Node) Snapshot() View {
 	n.viewMu.RLock()
 	defer n.viewMu.RUnlock()
-	// The public snapshot owns all slices, avoiding races with HTTP encoders.
+	// Копия срезов защищает чтение из HTTP-обработчиков от гонок.
 	data, _ := json.Marshal(n.view)
 	var v View
 	_ = json.Unmarshal(data, &v)

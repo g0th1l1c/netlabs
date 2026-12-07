@@ -1,5 +1,3 @@
-// Package game contains the deterministic, single-owner simulation. Networking
-// owns publication and roles; the engine never runs goroutines or timers.
 package game
 
 import (
@@ -17,15 +15,16 @@ const (
 
 type command struct {
 	direction protocol.Direction
-	seq       int64
+	seq       int64 //номер сообщения, в котором пришла команда
 }
 
 type Engine struct {
 	Config    protocol.Config
 	State     protocol.State
-	rng       *rand.Rand
-	pending   map[int32]command
-	lastSteer map[int32]int64
+	rng       *rand.Rand //генератор случайных чисел
+	pending   map[int32]command //Команды поворота на следующий ход
+	lastSteer map[int32]int64 //Номера последних принятых команд поворота
+	//lastSteer отвечает за то чтобы старая команда, пришедшая с задержкой, не перезаписала новую
 }
 
 func New(cfg protocol.Config, seed int64) (*Engine, error) {
@@ -33,10 +32,11 @@ func New(cfg protocol.Config, seed int64) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{Config: cfg, State: protocol.State{NextPlayerID: 1}, rng: rand.New(rand.NewSource(seed)), pending: make(map[int32]command), lastSteer: make(map[int32]int64)}
-	e.refill()
+	e.refill() //Заполняем поле начальной едой
 	return e, nil
 }
 
+//восстановление движка на случай отключения master
 func Restore(cfg protocol.Config, state protocol.State, seed int64) (*Engine, error) {
 	if err := protocol.ValidateState(state, cfg); err != nil {
 		return nil, err
@@ -49,8 +49,7 @@ func Restore(cfg protocol.Config, state protocol.State, seed int64) (*Engine, er
 	return e, nil
 }
 
-// Bump is called by the network owner for changes between ticks. These changes
-// must not move snakes or reset the next scheduled tick.
+// Bump увеличивает номер состояния, не сдвигая следующий ход
 func (e *Engine) Bump() error {
 	if e.State.StateOrder >= math.MaxInt32 {
 		return errors.New("исчерпан счётчик состояний игры")
@@ -101,13 +100,13 @@ func (e *Engine) RemovePlayer(id int32) bool {
 	if idx < 0 {
 		return false
 	}
-	e.State.Players = append(e.State.Players[:idx], e.State.Players[idx+1:]...)
+	e.State.Players = append(e.State.Players[:idx], e.State.Players[idx+1:]...) //удаляем элемент из середины среза
 	e.removeSnake(id)
 	delete(e.lastSteer, id)
 	e.refill()
 	return true
 }
-
+//переход между игрой и просмотром (смена статуса)
 func (e *Engine) SetStatus(id int32, status protocol.Status) (bool, error) {
 	idx := e.playerIndex(id)
 	if idx < 0 {
@@ -133,8 +132,7 @@ func (e *Engine) SetStatus(id int32, status protocol.Status) (bool, error) {
 	return true, nil
 }
 
-// Steer compares with the current neck, not with another queued command. This
-// prevents two rapid key presses from allowing a reversal in the same tick.
+// Steer проверяет разворот по текущей шее
 func (e *Engine) Steer(id int32, dir protocol.Direction, seq int64) {
 	if dir < protocol.Up || dir > protocol.Right || seq < 0 {
 		return
@@ -142,11 +140,13 @@ func (e *Engine) Steer(id int32, dir protocol.Direction, seq int64) {
 	if old, ok := e.lastSteer[id]; ok && seq <= old {
 		return
 	}
-	for _, s := range e.State.Snakes {
+	for _, s := range e.State.Snakes { //ищем змейку
 		if s.PlayerID != id {
 			continue
 		}
+		//координаты всех клеток змейки
 		cells, err := protocol.ExpandSnake(s, e.Config)
+		//разворот в шею
 		if err != nil || len(cells) < 2 || e.move(cells[0], dir) == cells[1] {
 			return
 		}
@@ -156,9 +156,7 @@ func (e *Engine) Steer(id int32, dir protocol.Direction, seq int64) {
 	}
 }
 
-// Tick first computes all destinations from the same old state, then tests
-// collisions against all resulting bodies. Food and collision points are
-// awarded even when the recipient dies in this tick.
+// Tick рассчитывает движение и столкновения всех змеек одновременно.
 func (e *Engine) Tick() error {
 	if e.State.StateOrder >= math.MaxInt32 {
 		return errors.New("исчерпан счётчик состояний игры")
@@ -169,22 +167,22 @@ func (e *Engine) Tick() error {
 		direction protocol.Direction
 	}
 	moved := make([]movedSnake, 0, len(e.State.Snakes))
-	food := make(map[protocol.Coord]bool, len(e.State.Foods))
+	food := make(map[protocol.Coord]bool, len(e.State.Foods)) //чтобы удобно было передирать еду
 	for _, c := range e.State.Foods {
 		food[c] = true
-	}
-	consumed := make(map[protocol.Coord]bool)
-	points := make(map[int32]int32)
+	} 
+	consumed := make(map[protocol.Coord]bool) //съедена ли еда за этот ход
+	points := make(map[int32]int32) //сколько очков игрок заработал за ход
 	for _, s := range e.State.Snakes {
 		cells, err := protocol.ExpandSnake(s, e.Config)
 		if err != nil {
 			return err
 		}
 		dir := s.HeadDirection
-		if pending, ok := e.pending[s.PlayerID]; ok {
+		if pending, ok := e.pending[s.PlayerID]; ok { 
 			dir = pending.direction
-		}
-		head := e.move(cells[0], dir)
+		}//берем последнее направление (если нового нет,то берем прошлое)
+		head := e.move(cells[0], dir)//новая голова
 		bodyLength := len(cells) - 1
 		if food[head] {
 			points[s.PlayerID]++
@@ -193,33 +191,33 @@ func (e *Engine) Tick() error {
 				bodyLength++
 			}
 		}
-		next := make([]protocol.Coord, 1, bodyLength+1)
+		next := make([]protocol.Coord, 1, bodyLength+1) //новое тело
 		next[0] = head
 		next = append(next, cells[:bodyLength]...)
 		moved = append(moved, movedSnake{s.PlayerID, next, dir})
 	}
 	dead := make(map[int32]bool)
-	for i, s := range moved {
-		for j, other := range moved {
-			start := 0
+	for i, s := range moved { //змейка для которой проверяем столкновения
+		for j, other := range moved { //все змейки с которыми она могла столкнутся
+			start := 0 //с какой клетки змейки мы начинаем проверять столкновение
 			if i == j {
 				start = 1
 			}
-			for _, c := range other.cells[start:] {
-				if s.cells[0] != c {
+			for _, c := range other.cells[start:] {//Перебираем клетки второй змейки
+				if s.cells[0] != c { //голова первой змейки после перемеещнеиия
 					continue
 				}
 				dead[s.id] = true
 				if i != j {
 					points[other.id]++
 				}
-				// One point per foreign head, even if a dying body overlaps
-				// its own head at this coordinate.
+
 				break
 			}
 		}
 	}
-	for i := range e.State.Players {
+	//начисляем очки игрокам
+	for i := range e.State.Players { 
 		p := &e.State.Players[i]
 		if add := points[p.ID]; add > math.MaxInt32-p.Score {
 			p.Score = math.MaxInt32
@@ -230,12 +228,13 @@ func (e *Engine) Tick() error {
 			p.Status = protocol.Viewing
 		}
 	}
-	e.State.Snakes = nil
+	e.State.Snakes = nil //новый срез змеек
 	for _, s := range moved {
 		if !dead[s.id] {
 			e.State.Snakes = append(e.State.Snakes, protocol.CompressSnake(s.id, s.cells, s.direction, e.Config))
 		}
 	}
+	//удаляем съеденую еду
 	kept := e.State.Foods[:0]
 	for _, c := range e.State.Foods {
 		if !consumed[c] {
@@ -247,7 +246,7 @@ func (e *Engine) Tick() error {
 	e.refill()
 	return e.Bump()
 }
-
+//может ли новый участник играть
 func (e *Engine) CanJoin() bool {
 	if len(e.State.Players) >= MaxPlayers || e.State.NextPlayerID <= 0 || e.State.NextPlayerID >= math.MaxInt32 {
 		return false
@@ -267,7 +266,7 @@ func clone(s protocol.State) protocol.State {
 	}
 	return s
 }
-
+//поиск игрока по ID
 func (e *Engine) playerIndex(id int32) int {
 	for i := range e.State.Players {
 		if e.State.Players[i].ID == id {
@@ -287,6 +286,7 @@ func (e *Engine) removeSnake(id int32) {
 	delete(e.pending, id)
 }
 
+//нормализация координат
 func (e *Engine) wrap(c protocol.Coord) protocol.Coord {
 	c.X = (c.X%e.Config.Width + e.Config.Width) % e.Config.Width
 	c.Y = (c.Y%e.Config.Height + e.Config.Height) % e.Config.Height
@@ -307,13 +307,14 @@ func (e *Engine) move(c protocol.Coord, dir protocol.Direction) protocol.Coord {
 	return e.wrap(c)
 }
 
+//оккупированные клетки
 func (e *Engine) occupied() map[protocol.Coord]bool {
 	occupied := make(map[protocol.Coord]bool)
 	for _, s := range e.State.Snakes {
 		cells, err := protocol.ExpandSnake(s, e.Config)
 		if err != nil {
 			continue
-		} // State comes from this engine or validated Restore.
+		}
 		for _, c := range cells {
 			occupied[c] = true
 		}
@@ -379,7 +380,7 @@ func (e *Engine) spawn(id int32, random bool) (protocol.Snake, bool) {
 	return protocol.Snake{}, false
 }
 
-// refill only adds missing food; excess food remains when snakes are removed.
+// Лишняя еда остаётся на поле при уменьшении числа змеек
 func (e *Engine) refill() {
 	target := int(e.Config.FoodStatic) + len(e.State.Snakes)
 	missing := target - len(e.State.Foods)

@@ -81,7 +81,7 @@ func TestThreeNodesFailoverAndStatus(t *testing.T) {
 	await(t, b, func(v node.View) bool { return status(v) == p.Playing })
 	command(t, b, node.Command{Action: "status", Status: p.Viewing})
 	await(t, b, func(v node.View) bool { return count(v, 3) && status(v) == p.Viewing && role(v) == p.Deputy })
-	// Heartbeats keep a 3000ms game alive between ticks.
+
 	time.Sleep(1300 * time.Millisecond)
 	if !count(c.Snapshot(), 3) {
 		t.Fatalf("lost peer between ticks: %+v", c.Snapshot())
@@ -116,9 +116,7 @@ func TestGracefulHandoffAndFreshEndpoint(t *testing.T) {
 	}
 }
 func TestMissingDeputyEndsSession(t *testing.T) {
-	// A deliberately minimal v2 master sends ACK, config and a one-player
-	// snapshot? A legal two-player game always has a deputy, so exercise loss
-	// of both the master and deputy with a third NORMAL instead.
+	// Отключаем ведущего и заместителя, оставляя обычного участника.
 	a, b, c := newNode(t), newNode(t), newNode(t)
 	create(t, a)
 	join(t, b, a, p.Viewing)
@@ -135,7 +133,7 @@ func TestMissingDeputyEndsSession(t *testing.T) {
 func TestCatalogDiscoveryUsesGameSocket(t *testing.T) {
 	a, b := newNode(t), newNode(t)
 	create(t, a)
-	// A small real UDP query verifies source port, protobuf and unicast catalog.
+
 	addr, _ := net.ResolveUDPAddr("udp4", a.Snapshot().Endpoint)
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -158,4 +156,38 @@ func TestCatalogDiscoveryUsesGameSocket(t *testing.T) {
 		t.Fatalf("bad discovery: %+v %v", m, err)
 	}
 	_ = b
+}
+
+func TestDetonatePublishesDeathAndAllowsReturn(t *testing.T) {
+	a, b := newNode(t), newNode(t)
+	create(t, a)
+	join(t, b, a, p.Playing)
+	before := await(t, b, func(v node.View) bool { return count(v, 2) && role(v) == p.Deputy })
+	id := before.Session.MyID
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := b.Command(ctx, node.Command{Action: "detonate", TargetID: 1}); err == nil {
+		t.Fatal("non-master used cheat")
+	}
+	if err := a.Command(ctx, node.Command{Action: "detonate", TargetID: 1}); err == nil {
+		t.Fatal("master targeted self")
+	}
+	command(t, a, node.Command{Action: "detonate", TargetID: id})
+	after := await(t, b, func(v node.View) bool { return count(v, 2) && status(v) == p.Viewing })
+	if role(after) != p.Deputy || after.Session.MyID != id {
+		t.Fatal("role or identity changed")
+	}
+	if after.Session.State.StateOrder <= before.Session.State.StateOrder {
+		t.Fatal("death not published")
+	}
+	for _, s := range after.Session.State.Snakes {
+		if s.PlayerID == id {
+			t.Fatal("snake survived")
+		}
+	}
+	if err := a.Command(ctx, node.Command{Action: "detonate", TargetID: id}); err == nil {
+		t.Fatal("viewer targeted")
+	}
+	command(t, b, node.Command{Action: "status", Status: p.Playing})
+	await(t, b, func(v node.View) bool { return status(v) == p.Playing && role(v) == p.Deputy })
 }

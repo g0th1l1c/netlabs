@@ -39,18 +39,18 @@ func run() error {
 	if err != nil || addr.IP == nil || !addr.IP.IsLoopback() {
 		return fmt.Errorf("-http должен указывать локальный IPv4 адрес (например 127.0.0.1:8080)")
 	}
-	listener, err := net.ListenTCP("tcp4", addr)
+	listener, err := net.ListenTCP("tcp4", addr)//создаёт слушающий TCP-сокет
 	if err != nil {
 		return fmt.Errorf("открыть веб-интерфейс: %w", err)
 	}
 	defer listener.Close()
+	//объект сетевой части программы
 	n, err := node.New(node.Options{Listen: *udpAddr, Catalog: *catalog, DisableMulticast: *noMulticast})
 	if err != nil {
 		return err
 	}
 	defer n.Close()
-	// HTTP/1 with a fixed connection budget keeps browser tabs/clients from
-	// growing the number of active handlers without bound.
+	// Лимит соединений ограничивает число обработчиков HTTP.
 	server := &http.Server{
 		Handler: webui.Handler(n), ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
@@ -76,8 +76,7 @@ func run() error {
 		leaveCtx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 		_ = n.Command(leaveCtx, node.Command{Action: "leave"})
 		cancel()
-		// Leave performs the bounded network handover asynchronously. Let the
-		// node finish it before closing its sockets.
+		// Ждём передачи управления перед закрытием сокетов.
 		deadline := time.Now().Add(1200 * time.Millisecond)
 		for n.Snapshot().Session != nil && time.Now().Before(deadline) {
 			time.Sleep(20 * time.Millisecond)
