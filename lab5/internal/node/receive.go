@@ -205,6 +205,9 @@ func (n *Node) receiveAck(m p.Message, addr *net.UDPAddr) {
 		}
 	}
 	delete(s.pending, pendingKey(addr.String(), m.Seq))
+	if q.message.Kind == p.Detonate {
+		s.blastStatus = "done"
+	}
 	if pr := s.peers[addr.String()]; pr != nil {
 		pr.lastSeen = time.Now()
 	}
@@ -277,6 +280,15 @@ func (n *Node) receiveAsMaster(m p.Message, addr *net.UDPAddr) {
 		return
 	}
 	switch m.Kind {
+	case p.Detonate:
+		if m.CheatCode != cheatCode {
+			n.reject(m, addr, "неверный чит-код")
+			return
+		}
+		if err := n.detonate(pl.ID, m.TargetID); err != nil {
+			n.reject(m, addr, err.Error())
+			return
+		}
 	case p.Ping:
 	case p.Steer:
 		if m.Direction < p.Up || m.Direction > p.Right {
@@ -458,6 +470,9 @@ func (n *Node) receiveAsClient(m p.Message, addr *net.UDPAddr) {
 			return
 		}
 		delete(s.pending, pendingKey(addr.String(), m.Error.RequestSeq))
+		if q.message.Kind == p.Detonate {
+			s.blastStatus = "error"
+		}
 		n.lastError = m.Error.Message
 		n.ack(m, addr)
 		if q.message.Kind == p.JoinMsg {

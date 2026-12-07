@@ -99,15 +99,18 @@ func (fs fields) each(n protowire.Number, fn func([]byte) error) error {
 	}
 	return nil
 }
-//записать число
+
+// записать число
 func putN(b []byte, n protowire.Number, v uint64) []byte {
 	return protowire.AppendVarint(protowire.AppendTag(b, n, protowire.VarintType), v)
 }
-//записать последовательность байтов
+
+// записать последовательность байтов
 func putB(b []byte, n protowire.Number, v []byte) []byte {
 	return protowire.AppendBytes(protowire.AppendTag(b, n, protowire.BytesType), v)
 }
-//записать строку
+
+// записать строку
 func putS(b []byte, n protowire.Number, v string) []byte { return putB(b, n, []byte(v)) }
 
 func Marshal(m Message) ([]byte, error) {
@@ -117,6 +120,9 @@ func Marshal(m Message) ([]byte, error) {
 	b := putN(nil, 1, uint64(m.Seq))
 	var p []byte
 	switch m.Kind {
+	case Detonate:
+		p = putN(p, 1, uint64(m.TargetID))
+		p = putS(p, 2, m.CheatCode)
 	case Ping, Ack, Discover, Leave:
 	case Steer:
 		p = putN(p, 1, uint64(m.Direction))
@@ -213,7 +219,7 @@ func Unmarshal(b []byte) (Message, error) {
 	var payload []byte
 	for _, f := range fs {
 		switch Kind(f.n) {
-		case Ping, Steer, Ack, StateMsg, AnnouncementMsg, JoinMsg, ErrorMsg, RoleChangeMsg, Discover, StatusChange, Leave:
+		case Ping, Steer, Ack, StateMsg, AnnouncementMsg, JoinMsg, ErrorMsg, RoleChangeMsg, Discover, StatusChange, Leave, Detonate:
 			if f.t != protowire.BytesType {
 				return m, errors.New("invalid message payload type")
 			}
@@ -229,6 +235,15 @@ func Unmarshal(b []byte) (Message, error) {
 		return m, e
 	}
 	switch m.Kind {
+	case Detonate:
+		v, e = p.number(1, true, 0)
+		if e == nil && (v == 0 || v >= 2147483647) {
+			e = errors.New("неверная цель подрыва")
+		}
+		m.TargetID = int32(v)
+		if e == nil {
+			m.CheatCode, e = p.str(2, true)
+		}
 	case Ping, Ack, Discover, Leave:
 	case Steer:
 		v, e = p.number(1, true, 0)
