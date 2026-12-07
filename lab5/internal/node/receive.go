@@ -34,7 +34,7 @@ func (n *Node) receive(pkt packet) {
 		return
 	}
 	key := pkt.addr.String()
-	// Replays are answered before checking membership (notably repeated Leave).
+	// Повторный Leave подтверждается даже после удаления участника.
 	if w := s.windows[key]; w != nil {
 		if m.Seq < w.high-1023 {
 			return
@@ -407,8 +407,7 @@ func (n *Node) receiveAsClient(m p.Message, addr *net.UDPAddr) {
 		n.applyBuffered()
 		return
 	case p.Ping:
-		// ACK before Join ACK uses the provisional receiver ID without declaring
-		// the join successful or extending its original five-second deadline.
+		// До подтверждения входа используем предварительный ID, не продлевая тайм-аут.
 		if s.id == 0 && s.provisionalID == 0 {
 			s.provisionalID = *m.ReceiverID
 		}
@@ -444,7 +443,7 @@ func (n *Node) receiveAsClient(m p.Message, addr *net.UDPAddr) {
 			return
 		}
 		s.roleOrder = r.StateOrder
-		// Do not mutate an authoritative snapshot with a partial role notice.
+		// Уведомление о роли не меняет принятый снимок состояния.
 		if r.ReceiverRole != nil {
 			role := *r.ReceiverRole
 			s.announcedRole = &role

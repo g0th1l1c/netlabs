@@ -58,8 +58,7 @@ func (n *Node) rotateSocket() error {
 		_ = n.conn.Close()
 		<-n.readerDone
 	}
-	// A new session must use a new endpoint; explicit -udp binds are only used
-	// initially. This prevents packets from an old session being accepted.
+	// Новый UDP-адрес отделяет сессию от старых пакетов.
 	n.opts.Listen = ":0"
 	return n.openSocket()
 }
@@ -115,7 +114,7 @@ func (n *Node) openMulticast() {
 		return
 	}
 	var err error
-	// Go configures SO_REUSEADDR for multicast on both Unix and Windows.
+	// ListenMulticastUDP включает совместное использование порта.
 	joined := -1
 	for i := range n.interfaces {
 		n.multi, err = net.ListenMulticastUDP("udp4", &n.interfaces[i], group)
@@ -237,7 +236,7 @@ func (n *Node) publishView() {
 			v.Session.Master = s.master.String()
 		}
 	}
-	// Clone before releasing the actor-owned data to readers.
+
 	n.viewMu.Lock()
 	n.view = cloneView(v)
 	n.viewMu.Unlock()
@@ -322,7 +321,7 @@ func (n *Node) send(m p.Message, addr *net.UDPAddr) {
 		}
 		count++
 	}
-	if count >= 64 { // reserve room for controls by discarding replaceable traffic
+	if count >= 64 { // Освобождаем место для управляющих команд.
 		for k, q := range s.pending {
 			if q.addr.String() == key && (q.message.Kind == p.Ping || q.message.Kind == p.Steer || q.message.Kind == p.StateMsg) {
 				delete(s.pending, k)

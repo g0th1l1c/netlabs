@@ -54,8 +54,7 @@ func (n *Node) command(c Command) error {
 				return fmt.Errorf("IPv4-адрес сервера ещё не получен; повторите позже")
 			}
 		} else {
-			// Numeric endpoints keep DNS off the event loop. The course server is
-			// resolved by a dedicated bounded worker.
+			// DNS обрабатывается отдельно, чтобы не задерживать игровой цикл.
 			host, port, splitErr := net.SplitHostPort(c.Endpoint)
 			if splitErr != nil || net.ParseIP(host).To4() == nil {
 				return fmt.Errorf("нужен IPv4 endpoint вида 192.168.1.10:12345")
@@ -124,6 +123,34 @@ func (n *Node) command(c Command) error {
 			m.ReceiverID = p.ID(s.masterID)
 			n.send(m, s.master)
 		}
+		return nil
+	case "detonate":
+		if err := n.requireActive(); err != nil {
+			return err
+		}
+		s := n.s
+		if s.engine == nil {
+			return fmt.Errorf("подрыв доступен только MASTER")
+		}
+		if !s.leaving.IsZero() {
+			return fmt.Errorf("передача управления уже началась")
+		}
+		if c.TargetID == s.id {
+			return fmt.Errorf("выберите соперника")
+		}
+		target := player(s.state, c.TargetID)
+		if target == nil {
+			return fmt.Errorf("соперник уже вышел из игры")
+		}
+		if target.Status != p.Playing {
+			return fmt.Errorf("у соперника нет живой змейки")
+		}
+
+		changed, err := s.engine.SetStatus(c.TargetID, p.Viewing)
+		if err != nil {
+			return err
+		}
+		n.publishState(changed)
 		return nil
 	case "leave":
 		if n.s == nil {

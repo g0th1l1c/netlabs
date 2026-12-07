@@ -1,5 +1,3 @@
-// Package webui serves the embedded, local browser interface. All game traffic
-// remains in the UDP node; HTTP is only used between this process and its UI.
 package webui
 
 import (
@@ -17,6 +15,9 @@ import (
 //go:embed index.html
 var page []byte
 
+//go:embed blast.js
+var blastScript []byte
+
 type Backend interface {
 	Snapshot() node.View
 	Command(context.Context, node.Command) error
@@ -24,6 +25,14 @@ type Backend interface {
 
 func Handler(backend Backend) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/blast.js", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, "GET")
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = w.Write(blastScript)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
@@ -49,7 +58,7 @@ func Handler(backend Backend) http.Handler {
 			methodNotAllowed(w, "POST")
 			return
 		}
-		// A random web page must not be able to control a local running game.
+		// Запрещаем управление игрой с посторонних сайтов.
 		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
 			http.Error(w, "Недопустимый источник запроса", http.StatusForbidden)
 			return

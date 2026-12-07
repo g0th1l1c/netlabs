@@ -1,7 +1,6 @@
 package protocol
 
-// This deliberately small codec uses the official protobuf wire primitives.
-// The schema remains snakes.proto; no framing or JSON is used on UDP.
+// Кодирование protobuf без дополнительного обрамления UDP-пакетов.
 import (
 	"errors"
 	"fmt"
@@ -100,15 +99,17 @@ func (fs fields) each(n protowire.Number, fn func([]byte) error) error {
 	}
 	return nil
 }
+//записать число
 func putN(b []byte, n protowire.Number, v uint64) []byte {
 	return protowire.AppendVarint(protowire.AppendTag(b, n, protowire.VarintType), v)
 }
+//записать последовательность байтов
 func putB(b []byte, n protowire.Number, v []byte) []byte {
 	return protowire.AppendBytes(protowire.AppendTag(b, n, protowire.BytesType), v)
 }
+//записать строку
 func putS(b []byte, n protowire.Number, v string) []byte { return putB(b, n, []byte(v)) }
 
-// Marshal rejects packets that cannot be sent under the v2 datagram limit.
 func Marshal(m Message) ([]byte, error) {
 	if e := validateMessage(m); e != nil {
 		return nil, e
@@ -165,8 +166,7 @@ func Marshal(m Message) ([]byte, error) {
 	return b, nil
 }
 
-// Unmarshal drops unknown fields and checks proto2 required-field presence.
-// Full state validation against the selected configuration is a separate step.
+// Unmarshal проверяет обязательные поля и отбрасывает неизвестные.
 func Unmarshal(b []byte) (Message, error) {
 	var m Message
 	if len(b) > MaxDatagram || len(b) == 0 {

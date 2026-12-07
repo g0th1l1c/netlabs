@@ -78,7 +78,7 @@ func TestSlidingWindowAndAckIsolation(t *testing.T) {
 	n := hostNode(t)
 	addr := remoteAddr(t)
 	inject(t, n, joinMessage(0), addr)
-	// ACK seq equals an ordinary incoming request: it must not occupy the window.
+
 	outbound := n.nextMessage(p.Ping)
 	outbound.ReceiverID = p.ID(2)
 	n.send(outbound, addr)
@@ -96,7 +96,7 @@ func TestSlidingWindowAndAckIsolation(t *testing.T) {
 	if len(n.s.state.Players) != 2 {
 		t.Fatal("below-window Leave executed")
 	}
-	// Same sequence as a cached packet with invalid receiver cannot keep a peer alive.
+
 	peer := n.s.peers[addr.String()]
 	old := time.Now().Add(-time.Second)
 	peer.lastSeen = old

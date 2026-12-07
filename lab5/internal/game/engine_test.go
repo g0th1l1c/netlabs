@@ -130,15 +130,15 @@ func TestSteerUsesCurrentNeckAndMonotonicValidCommands(t *testing.T) {
 	e := newTestEngine(t, 10)
 	addFixture(e, 1, protocol.Right, protocol.Coord{X: 4, Y: 4}, protocol.Coord{X: 3, Y: 4}, protocol.Coord{X: 2, Y: 4})
 	e.Steer(1, protocol.Up, 10)
-	e.Steer(1, protocol.Left, 11) // would reverse into current neck; leaves Up pending.
-	e.Steer(1, protocol.Down, 9)  // late valid command cannot replace seq10.
+	e.Steer(1, protocol.Left, 11) // Разворот запрещён; сохраняется поворот вверх.
+	e.Steer(1, protocol.Down, 9)  // Старая команда не заменяет новую.
 	if err := e.Tick(); err != nil {
 		t.Fatal(err)
 	}
 	if got := cellsOf(t, e, 1)[0]; got != (protocol.Coord{X: 4, Y: 3}) {
 		t.Fatalf("head=%+v", got)
 	}
-	e.Steer(1, protocol.Left, 9) // still stale after tick.
+	e.Steer(1, protocol.Left, 9)
 	if err := e.Tick(); err != nil {
 		t.Fatal(err)
 	}
@@ -363,8 +363,7 @@ func TestSimulationMaintainsPublishableState(t *testing.T) {
 		} else if i == 1 {
 			role = protocol.Deputy
 		}
-		// Begin as viewers; every iteration may attempt a spawn, including a
-		// crowded field where the 5x5 square may not exist.
+
 		if _, err := e.AddPlayer("p", protocol.Human, protocol.Viewing, role, "127.0.0.1", 20000+i); err != nil {
 			t.Fatal(err)
 		}
@@ -401,7 +400,7 @@ func TestRestoreRetainsCountersAndOwnsState(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.State.StateOrder = 123
-	e.State.NextPlayerID = 99 // includes IDs issued to participants who left.
+	e.State.NextPlayerID = 99 // Учитываются ID вышедших игроков.
 	e.State.Players[0].Score = 45
 	snapshot := e.Snapshot()
 	restored, err := Restore(e.Config, snapshot, 2)

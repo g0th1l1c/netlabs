@@ -261,9 +261,7 @@ func directionStep(d Direction) Coord {
 	return Coord{}
 }
 
-// ExpandSnake follows actual signed segment lengths, including repeated wraps.
-// Joint cells are emitted only once. Its bounded loop cannot be abused by a
-// malicious offset as length is checked before allocating or iterating.
+// ExpandSnake восстанавливает путь по тору без повторения клеток на стыках.
 func ExpandSnake(s Snake, c Config) ([]Coord, error) {
 	if e := ValidateConfig(c); e != nil {
 		return nil, e
@@ -307,8 +305,7 @@ func ExpandSnake(s Snake, c Config) ([]Coord, error) {
 	return cells, nil
 }
 
-// CompressSnake stores the head and maximal straight segments of a cell path.
-// Cells are ordered head to tail and must already be adjacent on the torus.
+// CompressSnake кодирует путь от головы до хвоста осевыми отрезками.
 func CompressSnake(id int32, cells []Coord, dir Direction, cfg Config) Snake {
 	s := Snake{PlayerID: id, HeadDirection: dir}
 	if len(cells) == 0 {

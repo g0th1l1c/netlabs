@@ -192,8 +192,7 @@ func TestWorstCaseStateFitsDatagram(t *testing.T) {
 	}
 }
 
-// Independent official runtime verifies protobuf required fields, nested
-// messages, signed-coordinate wire values and the envelope field numbers.
+// Проверяем совместимость независимым декодером protobuf.
 func TestOfficialProtobufRuntimeInterop(t *testing.T) {
 	optional, required, repeated := descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL, descriptorpb.FieldDescriptorProto_LABEL_REQUIRED, descriptorpb.FieldDescriptorProto_LABEL_REPEATED
 	field := func(name string, n int32, typ descriptorpb.FieldDescriptorProto_Type, label descriptorpb.FieldDescriptorProto_Label, typeName string) *descriptorpb.FieldDescriptorProto {

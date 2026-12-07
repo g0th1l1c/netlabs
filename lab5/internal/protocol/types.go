@@ -1,7 +1,6 @@
 package protocol
 
-// Domain values match snakes.proto v2. Optional envelope fields use pointers
-// so absent fields remain distinguishable from a present zero.
+// Указатели отличают отсутствующее поле от нулевого значения.
 type Role int32
 
 const (
@@ -41,7 +40,7 @@ type Config struct {
 	Width        int32 `json:"width"`
 	Height       int32 `json:"height"`
 	FoodStatic   int32 `json:"food_static"`
-	StateDelayMS int32 `json:"state_delay_ms"`
+	StateDelayMS int32 `json:"state_delay_ms"` //Интервал между игровыми ходами в миллисекундах
 }
 
 func DefaultConfig() Config { return Config{40, 30, 1, 1000} }
@@ -62,13 +61,13 @@ type Snake struct {
 	HeadDirection Direction `json:"head_direction"`
 }
 type State struct {
-	StateOrder   int32    `json:"state_order"`
+	StateOrder   int32    `json:"state_order"` //Порядковый номер игрового состояния
 	Snakes       []Snake  `json:"snakes"`
 	Foods        []Coord  `json:"foods"`
 	Players      []Player `json:"players"`
 	NextPlayerID int32    `json:"next_player_id"`
 }
-type Announcement struct {
+type Announcement struct { //подключайтесь!!!
 	Players  []Player `json:"players"`
 	Config   Config   `json:"config"`
 	CanJoin  bool     `json:"can_join"`
@@ -82,7 +81,7 @@ type Join struct {
 }
 type Error struct {
 	Message    string
-	RequestSeq int64
+	RequestSeq int64 //номер сообщения, на котором возникла ошибка
 }
 type RoleChange struct {
 	SenderRole   *Role
@@ -92,15 +91,15 @@ type RoleChange struct {
 type Kind uint8
 
 const (
-	Ping            Kind = 2
-	Steer           Kind = 3
-	Ack             Kind = 4
-	StateMsg        Kind = 5
-	AnnouncementMsg Kind = 6
-	JoinMsg         Kind = 7
+	Ping            Kind = 2 //Проверка активности участника
+	Steer           Kind = 3 //Команда поворота
+	Ack             Kind = 4 //Подтверждение получения сообщения
+	StateMsg        Kind = 5 //Актуальное игровое состояние
+	AnnouncementMsg Kind = 6 //Анонс существующих игр
+	JoinMsg         Kind = 7 //Запрос подключения
 	ErrorMsg        Kind = 8
 	RoleChangeMsg   Kind = 9
-	Discover        Kind = 12
+	Discover        Kind = 12 //Запрос информации об играх
 	StatusChange    Kind = 15
 	Leave           Kind = 16
 )
