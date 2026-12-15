@@ -10,6 +10,9 @@ import (
 )
 
 func (n *Node) command(c Command) error {
+	if n.s != nil && !n.s.leaving.IsZero() && c.Action != "leave" {
+		return fmt.Errorf("идёт выход из игры")
+	}
 	switch c.Action {
 	case "cheat_unlock":
 		if err := n.requireActive(); err != nil {
@@ -89,8 +92,7 @@ func (n *Node) command(c Command) error {
 		m.SenderID = nil
 		m.Join = &p.Join{PlayerType: p.Human, PlayerName: c.Name, GameName: c.GameName, RequestedStatus: c.Status}
 		s.join = &m
-		n.send(m, addr)
-		return nil
+		return n.send(m, addr)
 	case "steer":
 		if err := n.requireActive(); err != nil {
 			return err
@@ -109,7 +111,7 @@ func (n *Node) command(c Command) error {
 			s.engine.Steer(s.id, c.Direction, m.Seq)
 		} else {
 			m.ReceiverID = p.ID(s.masterID)
-			n.send(m, s.master)
+			return n.send(m, s.master)
 		}
 		return nil
 	case "status":
@@ -130,7 +132,7 @@ func (n *Node) command(c Command) error {
 			m := n.nextMessage(p.StatusChange)
 			m.Status = c.Status
 			m.ReceiverID = p.ID(s.masterID)
-			n.send(m, s.master)
+			return n.send(m, s.master)
 		}
 		return nil
 	case "detonate":
@@ -155,8 +157,10 @@ func (n *Node) command(c Command) error {
 		} else {
 			m := n.nextMessage(p.Detonate)
 			m.ReceiverID, m.TargetID, m.CheatCode = p.ID(s.masterID), c.TargetID, cheatCode
+			if err := n.send(m, s.master); err != nil {
+				return err
+			}
 			s.blastStatus = "pending"
-			n.send(m, s.master)
 		}
 		return nil
 	case "leave":
@@ -176,11 +180,18 @@ func (n *Node) command(c Command) error {
 			}
 			m := n.stateMessage(deputy.ID)
 			s.handoffState = m.Seq
-			n.send(m, endpoint(*deputy))
+			if err := n.send(m, endpoint(*deputy)); err != nil {
+				s.leaving = time.Time{}
+				s.handoffState = -1
+				return err
+			}
 		} else if s.id > 0 {
 			m := n.nextMessage(p.Leave)
 			m.ReceiverID = p.ID(s.masterID)
-			n.send(m, s.master)
+			if err := n.send(m, s.master); err != nil {
+				s.leaving = time.Time{}
+				return err
+			}
 		} else {
 			n.endSession()
 		}

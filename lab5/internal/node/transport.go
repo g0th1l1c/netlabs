@@ -22,6 +22,8 @@ func New(opts Options) (*Node, error) {
 		opts.Catalog = DefaultCatalog
 	}
 	n := &Node{opts: opts, rx: make(chan packet, 256), commands: make(chan request, 32), dns: make(chan *net.UDPAddr, 1), stop: make(chan struct{}), done: make(chan struct{}), games: make(map[string]GameEntry)}
+	//rx - входящие udp пакеты
+	//commands - команды из браузера
 	if err := n.openSocket(); err != nil {
 		return nil, err
 	}
@@ -39,21 +41,21 @@ func (n *Node) openSocket() error {
 	if err != nil {
 		return err
 	}
-	c, err := net.ListenUDP("udp4", addr)
+	c, err := net.ListenUDP("udp4", addr) //создаем сокет и привязываем к адресу и порту
 	if err != nil {
 		return err
 	}
 	n.conn = c
-	n.multiSender = ipv4.NewPacketConn(c)
+	n.multiSender = ipv4.NewPacketConn(c) //обертка над сокетом,позволяет управлять параметрами
 	_ = n.multiSender.SetMulticastTTL(1)
 	_ = n.multiSender.SetMulticastLoopback(true)
-	n.generation++
+	n.generation++ //номер поколения сокета увеличиваем
 	n.readerDone = make(chan struct{})
 	n.workers.Add(1)
 	go n.read(c, false, n.generation, n.readerDone)
 	return nil
 }
-func (n *Node) rotateSocket() error {
+func (n *Node) rotateSocket() error { //пересоздание сокета
 	if n.conn != nil {
 		_ = n.conn.Close()
 		<-n.readerDone
@@ -62,6 +64,8 @@ func (n *Node) rotateSocket() error {
 	n.opts.Listen = ":0"
 	return n.openSocket()
 }
+
+// получение udp пакетов
 func (n *Node) read(c *net.UDPConn, multi bool, generation int, done chan struct{}) {
 	defer n.workers.Done()
 	if done != nil {
@@ -71,11 +75,11 @@ func (n *Node) read(c *net.UDPConn, multi bool, generation int, done chan struct
 	for {
 		size, addr, err := c.ReadFromUDP(buf)
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
+			if errors.Is(err, net.ErrClosed) { //Сокет закрыли
 				return
 			}
 			select {
-			case <-n.stop:
+			case <-n.stop: //Программа завершает работу
 				return
 			default:
 			}
@@ -84,16 +88,16 @@ func (n *Node) read(c *net.UDPConn, multi bool, generation int, done chan struct
 		if size > p.MaxDatagram {
 			continue
 		}
-		b := append([]byte(nil), buf[:size]...)
+		b := append([]byte(nil), buf[:size]...) //копируем полученные данные так как buf перезапишется на след итерации
 		select {
-		case n.rx <- packet{b, addr, multi, generation}:
+		case n.rx <- packet{b, addr, multi, generation}: //отправляем пакет в канал
 		case <-n.stop:
 			return
 		default:
 		}
 	}
 }
-func (n *Node) openMulticast() {
+func (n *Node) openMulticast() { //подпишись и поставь лайк
 	group, _ := net.ResolveUDPAddr("udp4", multicastAddress)
 	ifaces, _ := net.Interfaces()
 	for _, iface := range ifaces {
@@ -116,7 +120,7 @@ func (n *Node) openMulticast() {
 	var err error
 	// ListenMulticastUDP включает совместное использование порта.
 	joined := -1
-	for i := range n.interfaces {
+	for i := range n.interfaces { //создаем сокет и оформляем подписку
 		n.multi, err = net.ListenMulticastUDP("udp4", &n.interfaces[i], group)
 		if err == nil {
 			joined = i
@@ -129,7 +133,7 @@ func (n *Node) openMulticast() {
 	}
 	pc := ipv4.NewPacketConn(n.multi)
 	_ = pc.SetMulticastLoopback(true)
-	for i := 0; i < len(n.interfaces); i++ {
+	for i := 0; i < len(n.interfaces); i++ { //добавляем остальные подписки к уже созданному сокету
 		if i == joined {
 			continue
 		}
@@ -138,9 +142,9 @@ func (n *Node) openMulticast() {
 		}
 	}
 	n.workers.Add(1)
-	go n.read(n.multi, true, 0, nil)
+	go n.read(n.multi, true, 0, nil) //запускаем чтение
 }
-func (n *Node) resolveCatalog() {
+func (n *Node) resolveCatalog() { //разолвим доменное имя сервера курса
 	defer n.workers.Done()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -153,6 +157,7 @@ func (n *Node) resolveCatalog() {
 		host, port, err := net.SplitHostPort(n.opts.Catalog)
 		if err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			//таймаут 2сек
 			ips, e := net.DefaultResolver.LookupIP(ctx, "ip4", host)
 			cancel()
 			portNum, e2 := strconv.Atoi(port)
@@ -165,10 +170,11 @@ func (n *Node) resolveCatalog() {
 				}
 			}
 		}
-		timer.Reset(30 * time.Second)
+		timer.Reset(30 * time.Second) //резолвим повторно через 30 сек
 	}
 }
-func (n *Node) loop() {
+func (n *Node) loop() { //основной цикл событий
+	//ждёт, пока произойдёт какое-либо событие, и обрабатывает его
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	defer func() {
@@ -181,51 +187,51 @@ func (n *Node) loop() {
 	}()
 	for {
 		select {
-		case <-n.stop:
+		case <-n.stop: //завершаем работу узла
 			return
-		case addr := <-n.dns:
+		case addr := <-n.dns: //Получаем результат DNS-запроса и сохраняем адрес сервера курса
 			n.catalog = addr
-		case r := <-n.commands:
-			if err := r.ctx.Err(); err != nil {
+		case r := <-n.commands: //Получаем команду пользователя из браузера
+			if err := r.ctx.Err(); err != nil { //не отменен ли запрос
 				r.done <- err
 				continue
 			}
-			err := n.command(r.command)
+			err := n.command(r.command) //Выполняем команду
 			if err != nil {
 				n.lastError = err.Error()
 			}
-			n.publishView()
+			n.publishView() //Обновляем представление для браузера
 			r.done <- err
-		case pkt := <-n.rx:
+		case pkt := <-n.rx: //Получаем сетевой пакет
 			if pkt.multicast || pkt.generation == n.generation {
 				n.receive(pkt)
 			}
-		case now := <-ticker.C:
+		case now := <-ticker.C: //обслуживание сетевого узла(движение змейки,отправка сообщений)
 			n.maintenance(now)
 			n.publishView()
 		}
 	}
 }
-func (n *Node) publishView() {
+func (n *Node) publishView() { //подготавливает актуальную информацию для отображения в браузере
 	v := View{Endpoint: n.conn.LocalAddr().String(), Catalog: n.opts.Catalog, Games: make([]GameEntry, 0, len(n.games)), Error: n.lastError, Warning: n.warning}
 	for _, g := range n.games {
 		v.Games = append(v.Games, g)
 	}
-	sort.Slice(v.Games, func(i, j int) bool {
+	sort.Slice(v.Games, func(i, j int) bool { //сортируем доступные игры по названию
 		if v.Games[i].GameName != v.Games[j].GameName {
 			return v.Games[i].GameName < v.Games[j].GameName
 		}
 		return v.Games[i].Endpoint < v.Games[j].Endpoint
 	})
 	if s := n.s; s != nil {
-		phase := "active"
+		phase := "active" //Мы подключены к игре
 		if !s.joinAck {
-			phase = "joining"
+			phase = "joining" //Ожидаем подтверждения подключения
 		}
 		if s.config == nil {
-			phase = "configuration"
+			phase = "configuration" //Ожидаем конфигурацию игры
 		}
-		if !s.leaving.IsZero() {
+		if !s.leaving.IsZero() { //Выходим из игры
 			phase = "leaving"
 		}
 		v.Session = &SessionView{GameName: s.name, MyID: s.id, Phase: phase, Config: s.config, State: s.state}
@@ -237,7 +243,7 @@ func (n *Node) publishView() {
 			v.Session.Master = s.master.String()
 		}
 	}
-
+	//Браузер может запросить состояние одновременно с тем, как loop() его обновляет
 	n.viewMu.Lock()
 	n.view = cloneView(v)
 	n.viewMu.Unlock()
@@ -271,6 +277,8 @@ func cloneState(s p.State) p.State {
 	}
 	return s
 }
+
+// создание сетевого сообщения
 func (n *Node) nextMessage(kind p.Kind) p.Message {
 	if n.seq == math.MaxInt64 {
 		n.fail("Исчерпан счётчик сообщений")
@@ -286,7 +294,11 @@ func (n *Node) nextMessage(kind p.Kind) p.Message {
 	}
 	return m
 }
+
+// ключ ожидающего сообщения
 func pendingKey(addr string, seq int64) string { return addr + "/" + strconv.FormatInt(seq, 10) }
+
+// отправляем сообщение
 func (n *Node) rawSend(m p.Message, addr *net.UDPAddr) bool {
 	if addr == nil || m.Seq < 0 {
 		return false
@@ -305,38 +317,103 @@ func (n *Node) rawSend(m p.Message, addr *net.UDPAddr) bool {
 	}
 	return err == nil
 }
-func (n *Node) send(m p.Message, addr *net.UDPAddr) {
+
+// отправка с ожиданием подтверждения
+func (n *Node) send(m p.Message, addr *net.UDPAddr) error {
 	s := n.s
-	if s == nil {
-		return
+	if s == nil || addr == nil {
+		return errors.New("нет соединения")
 	}
-	key := addr.String()
+	dest := addr.String()
 	count := 0
+	var victim string
 	for k, q := range s.pending {
-		if q.addr.String() != key {
-			continue
-		}
-		if m.Seq-q.message.Seq >= 1024 || ((m.Kind == p.StateMsg || m.Kind == p.Steer || m.Kind == p.Ping) && q.message.Kind == m.Kind) {
-			delete(s.pending, k)
+		if !sameAddr(q.addr, addr) {
 			continue
 		}
 		count++
-	}
-	if count >= 64 { // Освобождаем место для управляющих команд.
-		for k, q := range s.pending {
-			if q.addr.String() == key && (q.message.Kind == p.Ping || q.message.Kind == p.Steer || q.message.Kind == p.StateMsg) {
-				delete(s.pending, k)
-				count--
-				break
-			}
+		kind := q.message.Kind
+		if kind != p.Steer && kind != p.Ping && kind != p.StateMsg {
+			continue
 		}
-		if count >= 64 {
-			n.lastError = "Очередь UDP заполнена; повторите действие после восстановления связи"
-			return
+		if !s.leaving.IsZero() && q.message.Seq == s.handoffState {
+			continue
+		}
+		if kind == m.Kind {
+			victim = k
+			break
+		}
+		victim = k
+	}
+	if victim != "" && (s.pending[victim].message.Kind == m.Kind || count >= 64) {
+		delete(s.pending, victim)
+	} else if count >= 64 {
+		n.lastError = "Очередь UDP заполнена"
+		return errors.New(n.lastError)
+	}
+	s.pending[pendingKey(dest, m.Seq)] = &pending{message: m, addr: addr, sent: time.Now(), created: time.Now()}
+	if m.Kind == p.StatusChange {
+		s.latestStatus = m.Seq
+		if s.state != nil {
+			s.statusOrder = s.state.StateOrder
 		}
 	}
-	s.pending[pendingKey(key, m.Seq)] = &pending{message: m, addr: addr, sent: time.Now(), created: time.Now()}
 	n.rawSend(m, addr)
+	if n.s != s {
+		return errors.New("сессия завершена")
+	}
+	// Управляющие запросы за окном требуют отдельного решения по типу операции.
+	for k, q := range s.pending {
+		if !sameAddr(q.addr, addr) || m.Seq-q.message.Seq < 1024 {
+			continue
+		}
+		delete(s.pending, k)
+		switch q.message.Kind {
+		case p.JoinMsg, p.StatusChange:
+			if q.message.Kind == p.StatusChange {
+				me := player(s.state, s.id)
+				if q.message.Seq != s.latestStatus || (me != nil && s.state.StateOrder > s.statusOrder && me.Status == q.message.Status) {
+					continue
+				}
+			}
+			retry := q.message
+			retry.Seq = n.nextMessage(retry.Kind).Seq
+			if n.s != s {
+				return errors.New("сессия завершена")
+			}
+			if retry.Kind == p.JoinMsg {
+				s.join = &retry
+			} else {
+				s.latestStatus = retry.Seq
+			}
+			s.pending[pendingKey(dest, retry.Seq)] = &pending{message: retry, addr: addr, sent: time.Now(), created: time.Now()}
+			n.rawSend(retry, addr)
+		case p.Leave:
+			n.endSession()
+			return nil
+		case p.Detonate:
+			s.blastStatus = "error"
+			n.lastError = "Подрыв не подтверждён"
+		}
+	}
+	return nil
+}
+
+func (n *Node) matchesLocalEndpoint(candidate, remote *net.UDPAddr) bool {
+	local := n.conn.LocalAddr().(*net.UDPAddr)
+	if candidate.Port != local.Port {
+		return false
+	}
+	if !local.IP.IsUnspecified() {
+		return local.IP.Equal(candidate.IP)
+	}
+	// Для сокета на 0.0.0.0 исходящий интерфейс выбирает маршрут до ведущего.
+	route, err := net.DialUDP("udp4", nil, remote)
+	if err != nil {
+		return false
+	}
+	defer route.Close()
+	return route.LocalAddr().(*net.UDPAddr).IP.Equal(candidate.IP)
 }
 func player(state *p.State, id int32) *p.Player {
 	if state != nil {

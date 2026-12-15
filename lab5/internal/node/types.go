@@ -39,7 +39,7 @@ type GameEntry struct { //1 обнаруженная игря
 	p.Announcement
 	seen time.Time
 }
-type SessionView struct {
+type SessionView struct { //представление текущей игровой сессии для браузера
 	CheatEnabled bool      `json:"cheat_enabled"`
 	BlastStatus  string    `json:"blast_status"`
 	GameName     string    `json:"game_name"`
@@ -61,20 +61,20 @@ type packet struct {
 	data       []byte
 	addr       *net.UDPAddr
 	multicast  bool
-	generation int
+	generation int // поколение сокета - может пересоздатся сокет,тогда игнорируем старые сообщения
 }
 type request struct {
 	ctx     context.Context
 	command Command
 	done    chan error
 }
-type pending struct {
+type pending struct { //отправленное сообщение, подтверждение которого мы ожидаем
 	message p.Message
 	addr    *net.UDPAddr
-	sent    time.Time
-	created time.Time
+	sent    time.Time //время первоначального создания записи о сообщении
+	created time.Time //время последней отправки сообщения
 }
-type window struct {
+type window struct { //если ack потерялся
 	high      int64
 	responses map[int64]p.Message
 	requests  map[int64]requestStamp
@@ -88,6 +88,8 @@ type peer struct {
 	lastSeen, lastSent time.Time
 }
 type session struct {
+	statusOrder                           int32
+	latestStatus                          int64
 	cheatEnabled                          bool
 	blastStatus                           string
 	name                                  string

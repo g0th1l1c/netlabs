@@ -142,6 +142,23 @@ func TestStateBeforeJoinAckAndConfig(t *testing.T) {
 	joinSeq := client.s.join.Seq
 	inject(t, master, *client.s.join, ca)
 	state := master.stateMessage(2)
+	ping := p.Message{Version: 2, GameName: "test", Kind: p.Ping, Seq: 700, SenderID: p.ID(1), ReceiverID: p.ID(9)}
+	inject(t, client, ping, ma)
+	if response := client.s.windows[ma.String()].responses[ping.Seq]; response.Kind != p.Ack || !sameID(response.SenderID, 9) {
+		t.Fatal("ранний Ping не подтверждён")
+	}
+	if client.s.provisionalID != 0 {
+		t.Fatal("Ping присвоил ID")
+	}
+	for _, bad := range []*net.UDPAddr{{IP: ca.IP, Port: ca.Port + 1}, {IP: net.IPv4(127, 0, 0, 2), Port: ca.Port}} {
+		other := master.stateMessage(2)
+		me := player(other.State, 2)
+		me.IP, me.Port = bad.IP.String(), int32(bad.Port)
+		inject(t, client, other, ma)
+		if client.s.provisionalID != 0 || client.s.state != nil {
+			t.Fatal("принят чужой endpoint")
+		}
+	}
 	inject(t, client, state, ma)
 	if client.s.id != 0 || client.s.provisionalID != 2 || client.s.config != nil {
 		t.Fatal("premature join/config application")

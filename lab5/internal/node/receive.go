@@ -8,21 +8,21 @@ import (
 	p "snakes/internal/protocol"
 )
 
-func (n *Node) receive(pkt packet) {
+func (n *Node) receive(pkt packet) { //получаем пакет который нам передал loop
 	m, err := p.Unmarshal(pkt.data)
 	if err != nil || m.Version != 2 || m.Seq < 0 {
 		return
 	}
-	if m.Kind == p.AnnouncementMsg {
+	if m.Kind == p.AnnouncementMsg { //Обработка анонсов
 		n.receiveAnnouncement(m, pkt)
 		return
 	}
 	if pkt.multicast {
 		return
 	}
-	if m.Kind == p.Discover {
-		n.touch(pkt.addr)
-		n.announce(pkt.addr)
+	if m.Kind == p.Discover { //запрос информации об игре
+		n.touch(pkt.addr)    //обновляет время последней активности отправителя, если он является известным участником
+		n.announce(pkt.addr) //отправляем информацию о нашей игре
 		return
 	}
 	s := n.s
@@ -33,8 +33,8 @@ func (n *Node) receive(pkt packet) {
 		n.receiveAck(m, pkt.addr)
 		return
 	}
-	key := pkt.addr.String()
-	// Повторный Leave подтверждается даже после удаления участника.
+	key := pkt.addr.String() //Проверка повторных сообщений
+	// Повторный Leave подтверждается даже после удаления участника
 	if w := s.windows[key]; w != nil {
 		if m.Seq < w.high-1023 {
 			return
@@ -50,7 +50,7 @@ func (n *Node) receive(pkt packet) {
 			if m.Kind != p.JoinMsg && (response.ReceiverID != nil && !sameID(m.SenderID, *response.ReceiverID) || response.SenderID != nil && m.ReceiverID != nil && !sameID(m.ReceiverID, *response.SenderID)) {
 				return
 			}
-			n.rawSend(response, pkt.addr)
+			n.rawSend(response, pkt.addr) //Повторно отправляем сохранённый ответ
 			if pr := s.peers[key]; pr != nil {
 				pr.lastSeen = time.Now()
 			}
@@ -116,12 +116,14 @@ func (n *Node) receiveAnnouncement(m p.Message, pkt packet) {
 		}
 	}
 }
+
+// сохранение ответа на сообщение
 func (n *Node) cache(m, response p.Message, addr *net.UDPAddr) bool {
 	s := n.s
 	if s == nil {
 		return false
 	}
-	key := addr.String()
+	key := addr.String() //Получаем историю сообщений конкретного отправителя
 	w := s.windows[key]
 	if w == nil {
 		if len(s.windows) >= maxEndpoints {
@@ -149,6 +151,8 @@ func equalOptionalID(a, b *int32) bool {
 	}
 	return *a == *b
 }
+
+// отправляем ack
 func (n *Node) ack(m p.Message, addr *net.UDPAddr) {
 	s := n.s
 	if s == nil {
@@ -159,11 +163,16 @@ func (n *Node) ack(m p.Message, addr *net.UDPAddr) {
 		response.SenderID = p.ID(s.id)
 	} else if s.provisionalID > 0 {
 		response.SenderID = p.ID(s.provisionalID)
+	} else if m.Kind == p.Ping {
+		// До Join ACK адресуем только этот ответ, не запоминая ID.
+		response.SenderID = m.ReceiverID
 	}
 	if n.cache(m, response, addr) {
 		n.rawSend(response, addr)
 	}
 }
+
+// отказ в выполнении запроса(игрок хочет подключиться а мест нет)
 func (n *Node) reject(m p.Message, addr *net.UDPAddr, text string) {
 	if len(text) > 128 {
 		text = text[:128]
@@ -184,10 +193,11 @@ func (n *Node) receiveAck(m p.Message, addr *net.UDPAddr) {
 	if q == nil {
 		return
 	}
-	if q.message.Kind == p.JoinMsg {
+	if q.message.Kind == p.JoinMsg { //подключились
 		if !sameAddr(addr, s.master) || m.SenderID == nil || *m.SenderID <= 0 || m.ReceiverID == nil || *m.ReceiverID <= 0 {
 			return
 		}
+		//проверяем, совпадает ли полученный ID с предварительным
 		if s.provisionalID > 0 && *m.ReceiverID != s.provisionalID {
 			return
 		}
@@ -208,25 +218,26 @@ func (n *Node) receiveAck(m p.Message, addr *net.UDPAddr) {
 	if q.message.Kind == p.Detonate {
 		s.blastStatus = "done"
 	}
-	if pr := s.peers[addr.String()]; pr != nil {
+	if pr := s.peers[addr.String()]; pr != nil { //Обновляем активность отправителя
 		pr.lastSeen = time.Now()
 	}
-	if !s.leaving.IsZero() {
+	if !s.leaving.IsZero() { //Обрабатываем выход из игры
 		if q.message.Kind == p.Leave || q.message.Kind == p.RoleChangeMsg && m.Seq == s.handoffRole {
 			n.endSession()
 			return
-		}
+		} //мы обычный чел
+		//мы мастер
 		if q.message.Kind == p.StateMsg && m.Seq == s.handoffState {
 			deputy := n.deputy()
 			if deputy == nil {
 				n.endSession()
 				return
 			}
-			if s.state.StateOrder == 2147483647 {
+			if s.state.StateOrder == 2147483647 { //проверка на переполнение
 				n.endSession()
 				return
 			}
-			r := n.nextMessage(p.RoleChangeMsg)
+			r := n.nextMessage(p.RoleChangeMsg) //Передаём роль мастера
 			r.ReceiverID = p.ID(deputy.ID)
 			r.RoleChange = &p.RoleChange{SenderRole: p.RolePtr(p.Normal), ReceiverRole: p.RolePtr(p.Master), StateOrder: s.state.StateOrder + 1}
 			s.handoffRole = r.Seq
@@ -237,7 +248,10 @@ func (n *Node) receiveAck(m p.Message, addr *net.UDPAddr) {
 }
 func (n *Node) receiveAsMaster(m p.Message, addr *net.UDPAddr) {
 	s := n.s
-	if m.Kind == p.JoinMsg {
+	if !s.leaving.IsZero() && m.Kind != p.Ping {
+		return
+	}
+	if m.Kind == p.JoinMsg { //подключение игрока
 		if !s.leaving.IsZero() || m.Join == nil || m.Join.GameName != s.name || m.SenderID != nil {
 			return
 		}
@@ -334,7 +348,7 @@ func (n *Node) receiveAsMaster(m p.Message, addr *net.UDPAddr) {
 	n.touch(addr)
 	n.ack(m, addr)
 }
-func (n *Node) touch(addr *net.UDPAddr) {
+func (n *Node) touch(addr *net.UDPAddr) { //обновление активности игрока
 	if n.s != nil {
 		if pr := n.s.peers[addr.String()]; pr != nil {
 			pr.lastSeen = time.Now()
@@ -391,7 +405,7 @@ func (n *Node) receiveAsClient(m p.Message, addr *net.UDPAddr) {
 			return
 		}
 		me := player(&st, *m.ReceiverID)
-		if me == nil {
+		if me == nil || (!s.joinAck && (me.ID == sender.ID || !n.matchesLocalEndpoint(endpoint(*me), addr))) {
 			return
 		}
 		if s.config != nil {
@@ -419,9 +433,9 @@ func (n *Node) receiveAsClient(m p.Message, addr *net.UDPAddr) {
 		n.applyBuffered()
 		return
 	case p.Ping:
-		// До подтверждения входа используем предварительный ID, не продлевая тайм-аут.
-		if s.id == 0 && s.provisionalID == 0 {
-			s.provisionalID = *m.ReceiverID
+		if own == 0 {
+			n.ack(m, addr)
+			return
 		}
 	case p.RoleChangeMsg:
 		if m.RoleChange == nil || m.RoleChange.SenderRole == nil && m.RoleChange.ReceiverRole == nil {
