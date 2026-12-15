@@ -9,12 +9,12 @@ import (
 )
 
 func (n *Node) maintenance(now time.Time) {
-	for key, g := range n.games {
+	for key, g := range n.games { //удаляем неактуальные игры
 		if now.Sub(g.seen) >= 3*time.Second {
 			delete(n.games, key)
 		}
 	}
-	if now.Sub(n.lastDiscover) >= time.Second {
+	if now.Sub(n.lastDiscover) >= time.Second { //Запрашиваем игры у сервера курса
 		n.lastDiscover = now
 		if n.catalog != nil {
 			m := n.nextMessage(p.Discover)
@@ -24,39 +24,42 @@ func (n *Node) maintenance(now time.Time) {
 		}
 	}
 	s := n.s
-	if s == nil {
+	if s == nil { //Если мы не участвуем ни в какой игре, дальше выполнять нечего
 		return
 	}
+	//таймаут выхода
 	if !s.leaving.IsZero() && now.Sub(s.leaving) >= peerTimeout {
 		n.endSession()
 		return
 	}
-	if s.engine != nil {
+	if s.engine != nil { //мастер
 		if now.Sub(n.lastAnnounce) >= time.Second {
 			n.announce(nil)
 		}
 		if n.s == nil {
 			return
 		}
+		//проверяем не отключились ли игроки
 		for _, pl := range append([]p.Player(nil), s.state.Players...) {
 			if pl.ID == s.id {
 				continue
 			}
 			pr := s.peers[endpoint(pl).String()]
-			if pr != nil && now.Sub(pr.lastSeen) >= peerTimeout {
+			if s.leaving.IsZero() && pr != nil && now.Sub(pr.lastSeen) >= peerTimeout {
 				n.removePeer(pl.ID)
 				if n.s == nil {
 					return
 				}
 			}
 		}
+		//выполняем игровой ход
 		if s.leaving.IsZero() && !now.Before(s.nextTick) {
 			if err := s.engine.Tick(); err != nil {
 				n.fail(err.Error())
 				return
 			}
-			n.syncEngine()
-			n.broadcastState()
+			n.syncEngine()     //Обновляем s.state из движка
+			n.broadcastState() //Рассылаем State всем участникам
 
 			interval := time.Duration(s.config.StateDelayMS) * time.Millisecond
 			s.nextTick = s.nextTick.Add(interval)
@@ -70,6 +73,7 @@ func (n *Node) maintenance(now time.Time) {
 				n.fail("Не удалось получить подтверждение и конфигурацию за 5 секунд")
 				return
 			}
+			//Запрашиваем конфигурацию
 			if s.config == nil && now.Sub(s.lastConfigDiscover) >= 500*time.Millisecond {
 				m := n.nextMessage(p.Discover)
 				m.GameName = ""
@@ -77,6 +81,7 @@ func (n *Node) maintenance(now time.Time) {
 				n.rawSend(m, s.master)
 				s.lastConfigDiscover = now
 			}
+			//если мастер отключился прямо во время подключения
 			if !s.joinAck && now.Sub(s.started) >= peerTimeout {
 				if s.recovering.IsZero() {
 					s.recovering = now
@@ -114,6 +119,7 @@ func (n *Node) maintenance(now time.Time) {
 			}
 		}
 		if s.joinAck {
+			//Обнаруживаем отключение мастера
 			if pr := s.peers[s.master.String()]; pr != nil && now.Sub(pr.lastSeen) >= peerTimeout {
 				me := player(s.state, s.id)
 				isDeputy := me != nil && me.Role == p.Deputy
@@ -121,9 +127,9 @@ func (n *Node) maintenance(now time.Time) {
 					isDeputy = *s.announcedRole == p.Deputy
 				}
 				if isDeputy {
-					n.promote(-1)
+					n.promote(-1) //стать мастером
 				} else if d := n.deputy(); d != nil && d.ID != s.masterID {
-					n.switchMaster(endpoint(*d), d.ID)
+					n.switchMaster(endpoint(*d), d.ID) //сменить ведущего
 				} else {
 					n.fail("Связь с ведущим потеряна; доступного заместителя нет")
 				}
@@ -154,6 +160,9 @@ func (n *Node) maintenance(now time.Time) {
 				delete(s.pending, key)
 			}
 		}
+	}
+	if !s.leaving.IsZero() {
+		return
 	}
 	for _, pr := range s.peers {
 		if now.Sub(pr.lastSent) >= retryDelay {
@@ -262,7 +271,11 @@ func (n *Node) promote(order int32) {
 		case p.Steer:
 			e.Steer(s.id, q.message.Direction, q.message.Seq)
 		case p.StatusChange:
-			_, _ = e.SetStatus(s.id, q.message.Status)
+			if q.message.Seq == s.latestStatus {
+				if _, err := e.SetStatus(s.id, q.message.Status); err != nil {
+					n.lastError = err.Error()
+				}
+			}
 		}
 	}
 	n.assignDeputy()
