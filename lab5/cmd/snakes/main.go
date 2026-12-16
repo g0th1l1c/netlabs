@@ -39,7 +39,7 @@ func run() error {
 	if err != nil || addr.IP == nil || !addr.IP.IsLoopback() {
 		return fmt.Errorf("-http должен указывать локальный IPv4 адрес (например 127.0.0.1:8080)")
 	}
-	listener, err := net.ListenTCP("tcp4", addr)//создаёт слушающий TCP-сокет
+	listener, err := net.ListenTCP("tcp4", addr) //создаёт слушающий TCP-сокет
 	if err != nil {
 		return fmt.Errorf("открыть веб-интерфейс: %w", err)
 	}
@@ -50,23 +50,24 @@ func run() error {
 		return err
 	}
 	defer n.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	tabs := webui.WithTabLifetime(webui.Handler(n), stop)
 	// Лимит соединений ограничивает число обработчиков HTTP.
 	server := &http.Server{
-		Handler: webui.Handler(n), ReadHeaderTimeout: 3 * time.Second,
+		Handler: tabs, ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
 		IdleTimeout: 10 * time.Second, MaxHeaderBytes: 8 << 10,
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(netutil.LimitListener(listener, 16)) }()
 	url := "http://" + listener.Addr().String()
-	fmt.Printf("Змейка по сети — %s\nUDP: %s\nДля завершения нажмите Ctrl+C.\n", url, n.Snapshot().Endpoint)
+	fmt.Printf("Змейка по сети — %s\nUDP: %s\nДля завершения закройте вкладку игры.\n", url, n.Snapshot().Endpoint)
 	if !*noBrowser {
 		if err := openBrowser(url); err != nil {
 			log.Printf("Откройте %s в браузере: %v", url, err)
 		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	select {
 	case err := <-serveErr:
 		if !errors.Is(err, http.ErrServerClosed) {

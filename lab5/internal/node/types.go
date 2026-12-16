@@ -39,7 +39,8 @@ type GameEntry struct { //1 обнаруженная игря
 	p.Announcement
 	seen time.Time
 }
-type SessionView struct { //представление текущей игровой сессии для браузера
+type SessionView struct {
+	AutoFood     bool      `json:"auto_food"` //представление текущей игровой сессии для браузера
 	CheatEnabled bool      `json:"cheat_enabled"`
 	BlastStatus  string    `json:"blast_status"`
 	GameName     string    `json:"game_name"`
@@ -84,10 +85,14 @@ type requestStamp struct {
 	sender, receiver *int32
 }
 type peer struct {
+	outboundIP         net.IP
 	addr               *net.UDPAddr
 	lastSeen, lastSent time.Time
 }
 type session struct {
+	advertiserID                          uint64
+	autoFood                              bool
+	foodOrder                             int32
 	statusOrder                           int32
 	latestStatus                          int64
 	cheatEnabled                          bool
@@ -116,6 +121,7 @@ type session struct {
 
 // Состоянием управляет один цикл; число горутин не зависит от числа игроков.
 type Node struct {
+	localIPs                   map[string]bool
 	opts                       Options
 	conn                       *net.UDPConn
 	readerDone                 chan struct{}

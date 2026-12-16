@@ -10,7 +10,7 @@ import (
 const (
 	MaxPlayers = 6
 	MaxSnakes  = 4
-	MaxLength  = 32
+	MaxLength  = 32 //Максимальная длина змейки
 )
 
 type command struct {
@@ -22,7 +22,7 @@ type Engine struct {
 	Config    protocol.Config
 	State     protocol.State
 	rng       *rand.Rand //генератор случайных чисел
-	pending   map[int32]command //Команды поворота на следующий ход
+	pending   map[int32]command //Команды поворота на следующий ход для каждого игрока
 	lastSteer map[int32]int64 //Номера последних принятых команд поворота
 	//lastSteer отвечает за то чтобы старая команда, пришедшая с задержкой, не перезаписала новую
 }
@@ -79,7 +79,7 @@ func (e *Engine) AddPlayer(name string, typ protocol.PlayerType, status protocol
 	}
 	id := e.State.NextPlayerID
 	var snake protocol.Snake
-	if status == protocol.Playing {
+	if status == protocol.Playing { //хочет играть
 		var ok bool
 		snake, ok = e.spawn(id, true)
 		if !ok {
@@ -161,7 +161,7 @@ func (e *Engine) Tick() error {
 	if e.State.StateOrder >= math.MaxInt32 {
 		return errors.New("исчерпан счётчик состояний игры")
 	}
-	type movedSnake struct {
+	type movedSnake struct { //змейки после предполагаемого перемещения
 		id        int32
 		cells     []protocol.Coord
 		direction protocol.Direction
@@ -339,7 +339,7 @@ func (e *Engine) spawn(id int32, random bool) (protocol.Snake, bool) {
 	for n := 0; n < total; n++ {
 		index := (start + n) % total
 		head := protocol.Coord{X: int32(index) % e.Config.Width, Y: int32(index) / e.Config.Width}
-		if foods[head] {
+		if foods[head] {//еда под головой
 			continue
 		}
 		clearSquare := true

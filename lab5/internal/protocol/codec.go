@@ -532,7 +532,11 @@ func encodeAnnouncement(a Announcement) []byte {
 	if !a.CanJoin {
 		b = putN(b, 3, 0)
 	}
-	return putS(b, 4, a.GameName)
+	b = putS(b, 4, a.GameName)
+	if a.AdvertiserID != 0 {
+		b = putN(b, 6, a.AdvertiserID)
+	}
+	return b
 }
 func decodeAnnouncement(b []byte) (Announcement, error) {
 	a := Announcement{CanJoin: true}
@@ -562,6 +566,9 @@ func decodeAnnouncement(b []byte) (Announcement, error) {
 	}
 	a.CanJoin = v != 0
 	a.GameName, e = fs.str(4, true)
+	if e == nil {
+		a.AdvertiserID, e = fs.number(6, false, 0)
+	}
 	return a, e
 }
 func decodeJoin(fs fields) (*Join, error) {
