@@ -22,6 +22,8 @@ func (n *Node) command(c Command) error {
 			return fmt.Errorf("неверный чит-код")
 		}
 		n.s.cheatEnabled = true
+		n.s.autoFood = true
+		n.s.foodOrder = -1
 		return nil
 	case "create", "join", "server_create":
 		if n.s != nil {
@@ -105,15 +107,8 @@ func (n *Node) command(c Command) error {
 		if me == nil || me.Status != p.Playing {
 			return nil
 		}
-		m := n.nextMessage(p.Steer)
-		m.Direction = c.Direction
-		if s.engine != nil {
-			s.engine.Steer(s.id, c.Direction, m.Seq)
-		} else {
-			m.ReceiverID = p.ID(s.masterID)
-			return n.send(m, s.master)
-		}
-		return nil
+		s.autoFood = false
+		return n.sendTurn(c.Direction)
 	case "status":
 		if err := n.requireActive(); err != nil {
 			return err
@@ -287,6 +282,7 @@ func (n *Node) stateMessage(to int32) p.Message {
 			st.Players[i].Port = 0
 		}
 	}
+	n.advertiseLocalPeers(&st, to)
 	m.State = &st
 	m.ReceiverID = p.ID(to)
 	return m
@@ -320,7 +316,7 @@ func (n *Node) announce(to *net.UDPAddr) {
 	m := n.nextMessage(p.AnnouncementMsg)
 	m.GameName = ""
 	m.SenderID = nil
-	m.Games = []p.Announcement{{Players: players, Config: *s.config, CanJoin: s.engine.CanJoin(), GameName: s.name}}
+	m.Games = []p.Announcement{{AdvertiserID: s.advertiserID, Players: players, Config: *s.config, CanJoin: s.engine.CanJoin(), GameName: s.name}}
 	if to != nil {
 		n.rawSend(m, to)
 		return

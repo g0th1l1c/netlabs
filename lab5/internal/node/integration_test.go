@@ -242,3 +242,22 @@ func TestMulticastSelectedGameHandoff(t *testing.T) {
 		t.Fatalf("session lost: %+v", v)
 	}
 }
+
+func TestFourNodesSuccessiveHandoffs(t *testing.T) {
+	a, b, c, d := newNode(t), newNode(t), newNode(t), newNode(t)
+	create(t, a)
+	nodes := []*node.Node{a, b, c, d}
+	for i, n := range nodes[1:] {
+		join(t, n, a, p.Playing)
+		await(t, n, func(v node.View) bool { return count(v, i+2) })
+	}
+	for i := 0; i < 3; i++ {
+		remaining := len(nodes) - i
+		await(t, nodes[i+1], func(v node.View) bool { return count(v, remaining) && role(v) == p.Deputy })
+		command(t, nodes[i], node.Command{Action: "leave"})
+		await(t, nodes[i], func(v node.View) bool { return v.Session == nil })
+		for j, n := range nodes[i+1:] {
+			await(t, n, func(v node.View) bool { return count(v, remaining-1) && (j != 0 || role(v) == p.Master) })
+		}
+	}
+}

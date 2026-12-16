@@ -390,6 +390,14 @@ func (n *Node) receiveAsClient(m p.Message, addr *net.UDPAddr) {
 			return
 		}
 		st := cloneState(*m.State)
+		// Loopback в снимке относится к ноутбуку отправителя, а не получателя.
+		if !addr.IP.IsLoopback() {
+			for i := range st.Players {
+				if net.ParseIP(st.Players[i].IP).IsLoopback() {
+					st.Players[i].IP = addr.IP.String()
+				}
+			}
+		}
 		for _, pl := range st.Players {
 			if pl.ID != *m.SenderID && (pl.IP == "" || pl.Port == 0) {
 				return

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"net"
 	"sort"
 	"strconv"
@@ -44,6 +45,13 @@ func (n *Node) openSocket() error {
 	c, err := net.ListenUDP("udp4", addr) //создаем сокет и привязываем к адресу и порту
 	if err != nil {
 		return err
+	}
+	n.localIPs = make(map[string]bool)
+	addresses, _ := net.InterfaceAddrs()
+	for _, a := range addresses {
+		if subnet, ok := a.(*net.IPNet); ok && subnet.IP.To4() != nil {
+			n.localIPs[subnet.IP.String()] = true
+		}
 	}
 	n.conn = c
 	n.multiSender = ipv4.NewPacketConn(c) //обертка над сокетом,позволяет управлять параметрами
@@ -214,9 +222,7 @@ func (n *Node) loop() { //основной цикл событий
 }
 func (n *Node) publishView() { //подготавливает актуальную информацию для отображения в браузере
 	v := View{Endpoint: n.conn.LocalAddr().String(), Catalog: n.opts.Catalog, Games: make([]GameEntry, 0, len(n.games)), Error: n.lastError, Warning: n.warning}
-	for _, g := range n.games {
-		v.Games = append(v.Games, g)
-	}
+	v.Games = n.visibleGames()
 	sort.Slice(v.Games, func(i, j int) bool { //сортируем доступные игры по названию
 		if v.Games[i].GameName != v.Games[j].GameName {
 			return v.Games[i].GameName < v.Games[j].GameName
@@ -235,6 +241,7 @@ func (n *Node) publishView() { //подготавливает актуальну
 			phase = "leaving"
 		}
 		v.Session = &SessionView{GameName: s.name, MyID: s.id, Phase: phase, Config: s.config, State: s.state}
+		v.Session.AutoFood = s.autoFood
 		v.Session.CheatEnabled, v.Session.BlastStatus = s.cheatEnabled, s.blastStatus
 		if !s.joinAck || s.config == nil {
 			v.Session.State = nil
@@ -437,7 +444,7 @@ func (n *Node) active() bool {
 	return n.s != nil && n.s.joinAck && n.s.config != nil && n.s.state != nil
 }
 func newSession(name string) *session {
-	return &session{name: name, peers: make(map[string]*peer), windows: make(map[string]*window), pending: make(map[string]*pending), statusSeq: make(map[int32]int64), roleOrder: -1, handoffState: -1, handoffRole: -1, started: time.Now()}
+	return &session{advertiserID: rand.Uint64(), name: name, peers: make(map[string]*peer), windows: make(map[string]*window), pending: make(map[string]*pending), statusSeq: make(map[int32]int64), roleOrder: -1, handoffState: -1, handoffRole: -1, started: time.Now()}
 }
 func (n *Node) requireActive() error {
 	if !n.active() {

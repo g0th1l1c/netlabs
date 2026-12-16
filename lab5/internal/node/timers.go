@@ -1,6 +1,7 @@
 package node
 
 import (
+	"log"
 	"net"
 	"time"
 
@@ -46,6 +47,7 @@ func (n *Node) maintenance(now time.Time) {
 			}
 			pr := s.peers[endpoint(pl).String()]
 			if s.leaving.IsZero() && pr != nil && now.Sub(pr.lastSeen) >= peerTimeout {
+				log.Printf("MASTER #%d: таймаут игрока #%d (%s)", s.id, pl.ID, endpoint(pl))
 				n.removePeer(pl.ID)
 				if n.s == nil {
 					return
@@ -137,6 +139,9 @@ func (n *Node) maintenance(now time.Time) {
 			}
 		}
 	}
+	if n.s == s {
+		n.collectFood()
+	}
 	if n.s != s {
 		return
 	}
@@ -216,6 +221,7 @@ func (n *Node) switchMaster(addr *net.UDPAddr, id int32) {
 		return
 	}
 	old := s.master.String()
+	log.Printf("Игрок #%d: смена MASTER %s → #%d (%s)", s.id, old, id, addr)
 	s.oldMaster = old
 	s.master = addr
 	s.masterID = id
@@ -259,6 +265,7 @@ func (n *Node) promote(order int32) {
 		if pl.ID != s.id {
 			addr := endpoint(pl)
 			s.peers[addr.String()] = &peer{addr: addr, lastSeen: time.Now()}
+			log.Printf("Новый MASTER #%d: игрок #%d (%s)", s.id, pl.ID, addr)
 		}
 	}
 	requests := s.pending

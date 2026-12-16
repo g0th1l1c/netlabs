@@ -86,6 +86,7 @@ message GameState {
 }
 
 message GameAnnouncement {
+    optional uint64 advertiser_id = 6; // Один источник анонса на всех интерфейсах.
     required GamePlayers players = 1;            // Текущие игроки
     required GameConfig config = 2;              // Параметры игры
     optional bool can_join = 3 [default = true]; // Можно ли новому игроку присоединиться в статусе PLAYING (есть ли место и не исчерпаны лимиты)

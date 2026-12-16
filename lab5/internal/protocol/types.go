@@ -1,6 +1,5 @@
 package protocol
 
-// Указатели отличают отсутствующее поле от нулевого значения.
 type Role int32
 
 const (
@@ -67,11 +66,12 @@ type State struct {
 	Players      []Player `json:"players"`
 	NextPlayerID int32    `json:"next_player_id"`
 }
-type Announcement struct { //подключайтесь!!!
-	Players  []Player `json:"players"`
-	Config   Config   `json:"config"`
-	CanJoin  bool     `json:"can_join"`
-	GameName string   `json:"game_name"`
+type Announcement struct {
+	AdvertiserID uint64   `json:"-"` //подключайтесь!!!
+	Players      []Player `json:"players"`
+	Config       Config   `json:"config"`
+	CanJoin      bool     `json:"can_join"`
+	GameName     string   `json:"game_name"`
 }
 type Join struct {
 	PlayerType      PlayerType
