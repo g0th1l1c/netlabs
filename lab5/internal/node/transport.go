@@ -331,6 +331,26 @@ func (n *Node) send(m p.Message, addr *net.UDPAddr) error {
 	if s == nil || addr == nil {
 		return errors.New("нет соединения")
 	}
+	now := time.Now()
+	if err := n.enqueue(&pending{message: m, addr: addr, sent: now, created: now}); err != nil {
+		return err
+	}
+	if m.Kind == p.StatusChange {
+		s.latestStatus = m.Seq
+		if s.state != nil {
+			s.statusOrder = s.state.StateOrder
+		}
+	}
+	n.rawSend(m, addr)
+	if n.s != s {
+		return errors.New("сессия завершена")
+	}
+	return n.expirePending(addr, m.Seq)
+}
+
+func (n *Node) enqueue(item *pending) error {
+	s := n.s
+	m, addr := item.message, item.addr
 	dest := addr.String()
 	count := 0
 	var victim string
@@ -358,20 +378,16 @@ func (n *Node) send(m p.Message, addr *net.UDPAddr) error {
 		n.lastError = "Очередь UDP заполнена"
 		return errors.New(n.lastError)
 	}
-	s.pending[pendingKey(dest, m.Seq)] = &pending{message: m, addr: addr, sent: time.Now(), created: time.Now()}
-	if m.Kind == p.StatusChange {
-		s.latestStatus = m.Seq
-		if s.state != nil {
-			s.statusOrder = s.state.StateOrder
-		}
-	}
-	n.rawSend(m, addr)
-	if n.s != s {
-		return errors.New("сессия завершена")
-	}
+	s.pending[pendingKey(dest, m.Seq)] = item
+	return nil
+}
+
+func (n *Node) expirePending(addr *net.UDPAddr, high int64) error {
+	s := n.s
+	dest := addr.String()
 	// Управляющие запросы за окном требуют отдельного решения по типу операции.
 	for k, q := range s.pending {
-		if !sameAddr(q.addr, addr) || m.Seq-q.message.Seq < 1024 {
+		if !sameAddr(q.addr, addr) || high-q.message.Seq < 1024 {
 			continue
 		}
 		delete(s.pending, k)

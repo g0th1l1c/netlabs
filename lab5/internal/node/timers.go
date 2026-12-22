@@ -3,6 +3,7 @@ package node
 import (
 	"log"
 	"net"
+	"sort"
 	"time"
 
 	"snakes/internal/game"
@@ -17,7 +18,7 @@ func (n *Node) maintenance(now time.Time) {
 	}
 	if now.Sub(n.lastDiscover) >= time.Second { //Запрашиваем игры у сервера курса
 		n.lastDiscover = now
-		if n.catalog != nil {
+		if n.catalog != nil && !(n.s != nil && !n.s.joinAck && sameAddr(n.catalog, n.s.master)) {
 			m := n.nextMessage(p.Discover)
 			m.GameName = ""
 			m.SenderID = nil
@@ -76,7 +77,7 @@ func (n *Node) maintenance(now time.Time) {
 				return
 			}
 			//Запрашиваем конфигурацию
-			if s.config == nil && now.Sub(s.lastConfigDiscover) >= 500*time.Millisecond {
+			if s.joinAck && s.config == nil && now.Sub(s.lastConfigDiscover) >= 500*time.Millisecond {
 				m := n.nextMessage(p.Discover)
 				m.GameName = ""
 				m.SenderID = nil
@@ -84,7 +85,11 @@ func (n *Node) maintenance(now time.Time) {
 				s.lastConfigDiscover = now
 			}
 			//если мастер отключился прямо во время подключения
-			if !s.joinAck && now.Sub(s.started) >= peerTimeout {
+			lastSeen := s.lastMasterActivity
+			if lastSeen.Before(s.started) {
+				lastSeen = s.started
+			}
+			if !s.joinAck && now.Sub(lastSeen) >= peerTimeout {
 				if s.recovering.IsZero() {
 					s.recovering = now
 				}
@@ -101,16 +106,10 @@ func (n *Node) maintenance(now time.Time) {
 						cfg := g.Config
 						s.config = &cfg
 						s.state = nil
+						s.lastMasterActivity = time.Time{}
 						s.started = now
 						s.recovering = time.Time{}
-						for key, q := range s.pending {
-							if q.addr.String() == old {
-								delete(s.pending, key)
-								q.addr = addr
-								q.message.ReceiverID = nil
-								s.pending[pendingKey(addr.String(), q.message.Seq)] = q
-							}
-						}
+						n.movePending(old, addr, nil)
 						break
 					}
 				}
@@ -227,15 +226,7 @@ func (n *Node) switchMaster(addr *net.UDPAddr, id int32) {
 	s.masterID = id
 	delete(s.peers, old)
 	s.peers[addr.String()] = &peer{addr: addr, lastSeen: time.Now()}
-	for key, q := range s.pending {
-		if q.addr.String() == old {
-			delete(s.pending, key)
-			q.addr = addr
-			q.message.ReceiverID = p.ID(id)
-			q.sent = time.Time{}
-			s.pending[pendingKey(addr.String(), q.message.Seq)] = q
-		}
-	}
+	n.movePending(old, addr, p.ID(id))
 }
 func (n *Node) promote(order int32) {
 	s := n.s
@@ -305,4 +296,40 @@ func (n *Node) promote(order int32) {
 	}
 	n.broadcastState()
 	n.announce(nil)
+}
+
+// Объединяем очереди по порядку номеров, сохраняя исходные сроки операций.
+func (n *Node) movePending(old string, addr *net.UDPAddr, receiver *int32) {
+	s := n.s
+	dest := addr.String()
+	var merged []*pending
+	moved := false
+	for key, q := range s.pending {
+		if q.addr.String() != old && q.addr.String() != dest {
+			continue
+		}
+		if q.addr.String() == old {
+			moved = true
+			q.addr = addr
+			q.message.ReceiverID = receiver
+			q.sent = time.Time{}
+		}
+		merged = append(merged, q)
+		delete(s.pending, key)
+	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].message.Seq < merged[j].message.Seq })
+	for _, q := range merged {
+		if len(merged) > 64 && q.message.Kind == p.StatusChange && q.message.Seq != s.latestStatus {
+			continue
+		}
+		if err := n.enqueue(q); err != nil {
+			n.lastError = err.Error()
+			if q.message.Kind == p.Detonate {
+				s.blastStatus = "error"
+			}
+		}
+	}
+	if moved && len(merged) > 0 {
+		n.expirePending(addr, merged[len(merged)-1].message.Seq)
+	}
 }

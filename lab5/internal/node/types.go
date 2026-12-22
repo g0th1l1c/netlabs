@@ -107,6 +107,7 @@ type session struct {
 	joinAck                               bool
 	provisionalID                         int32
 	started, lastConfigDiscover, nextTick time.Time
+	lastMasterActivity                    time.Time
 	recovering                            time.Time
 	oldMaster                             string
 	leaving                               time.Time
