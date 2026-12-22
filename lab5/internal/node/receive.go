@@ -51,9 +51,7 @@ func (n *Node) receive(pkt packet) { //получаем пакет которы�
 				return
 			}
 			n.rawSend(response, pkt.addr) //Повторно отправляем сохранённый ответ
-			if pr := s.peers[key]; pr != nil {
-				pr.lastSeen = time.Now()
-			}
+			n.touch(pkt.addr)
 			return
 		}
 	}
@@ -77,7 +75,7 @@ func (n *Node) receiveAnnouncement(m p.Message, pkt packet) {
 		if !validEndpoints {
 			continue
 		}
-		if !pkt.multicast {
+		if !pkt.multicast && n.s != nil && a.GameName == n.s.name {
 			n.touch(pkt.addr)
 		}
 		a.Players = append([]p.Player(nil), a.Players...)
@@ -101,6 +99,9 @@ func (n *Node) receiveAnnouncement(m p.Message, pkt packet) {
 		}
 		s := n.s
 		if s != nil && s.engine == nil && a.GameName == s.name && sameAddr(pkt.addr, s.master) {
+			if pkt.multicast && !s.joinAck {
+				n.touch(pkt.addr)
+			}
 			if s.config == nil {
 				cfg := a.Config
 				s.config = &cfg
@@ -204,6 +205,7 @@ func (n *Node) receiveAck(m p.Message, addr *net.UDPAddr) {
 		s.id = *m.ReceiverID
 		s.masterID = *m.SenderID
 		s.joinAck = true
+		s.recovering = time.Time{}
 		s.join = nil
 		s.peers[addr.String()] = &peer{addr: addr, lastSeen: time.Now(), lastSent: time.Now()}
 	} else {
@@ -350,6 +352,10 @@ func (n *Node) receiveAsMaster(m p.Message, addr *net.UDPAddr) {
 }
 func (n *Node) touch(addr *net.UDPAddr) { //обновление активности игрока
 	if n.s != nil {
+		if !n.s.joinAck && sameAddr(addr, n.s.master) {
+			n.s.lastMasterActivity = time.Now()
+			n.s.recovering = time.Time{}
+		}
 		if pr := n.s.peers[addr.String()]; pr != nil {
 			pr.lastSeen = time.Now()
 		}
@@ -442,6 +448,7 @@ func (n *Node) receiveAsClient(m p.Message, addr *net.UDPAddr) {
 		return
 	case p.Ping:
 		if own == 0 {
+			n.touch(addr)
 			n.ack(m, addr)
 			return
 		}
