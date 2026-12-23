@@ -144,7 +144,15 @@ func (n *Node) maintenance(now time.Time) {
 	if n.s != s {
 		return
 	}
+	n.resumeDeferred(now)
 	for key, q := range s.pending {
+		if high := s.sentHigh[q.addr.String()]; high-q.message.Seq >= 1024 {
+			n.expirePending(q.addr, high)
+			if n.s != s {
+				return
+			}
+			continue
+		}
 		if q.message.Kind == p.Detonate && now.Sub(q.created) >= 3*time.Second {
 			delete(s.pending, key)
 			s.blastStatus = "error"
@@ -260,6 +268,10 @@ func (n *Node) promote(order int32) {
 		}
 	}
 	requests := s.pending
+	for _, q := range s.deferred {
+		requests[pendingKey(q.addr.String(), q.message.Seq)] = q
+	}
+	s.deferred = nil
 	s.pending = make(map[string]*pending)
 	for _, q := range requests {
 		switch q.message.Kind {
@@ -298,38 +310,40 @@ func (n *Node) promote(order int32) {
 	n.announce(nil)
 }
 
-// Объединяем очереди по порядку номеров, сохраняя исходные сроки операций.
+// Отправленные новому ведущему запросы остаются доступны для ACK.
 func (n *Node) movePending(old string, addr *net.UDPAddr, receiver *int32) {
 	s := n.s
-	dest := addr.String()
-	var merged []*pending
-	moved := false
+	moved := s.deferred
+	s.deferred = nil
 	for key, q := range s.pending {
-		if q.addr.String() != old && q.addr.String() != dest {
-			continue
-		}
 		if q.addr.String() == old {
-			moved = true
-			q.addr = addr
-			q.message.ReceiverID = receiver
-			q.sent = time.Time{}
+			moved = append(moved, q)
+			delete(s.pending, key)
 		}
-		merged = append(merged, q)
-		delete(s.pending, key)
 	}
-	sort.Slice(merged, func(i, j int) bool { return merged[i].message.Seq < merged[j].message.Seq })
-	for _, q := range merged {
-		if len(merged) > 64 && q.message.Kind == p.StatusChange && q.message.Seq != s.latestStatus {
+	sort.Slice(moved, func(i, j int) bool { return moved[i].message.Seq < moved[j].message.Seq })
+	for _, q := range moved {
+		q.addr = addr
+		q.message.ReceiverID = receiver
+		q.sent = time.Time{}
+	}
+	s.deferred = moved
+	n.resumeDeferred(time.Now())
+}
+
+func (n *Node) resumeDeferred(now time.Time) {
+	s := n.s
+	waiting := s.deferred[:0]
+	for _, q := range s.deferred {
+		if q.message.Kind == p.Detonate && now.Sub(q.created) >= 3*time.Second {
+			s.blastStatus = "error"
+			n.lastError = "Истёк срок запроса подрыва"
 			continue
 		}
 		if err := n.enqueue(q); err != nil {
-			n.lastError = err.Error()
-			if q.message.Kind == p.Detonate {
-				s.blastStatus = "error"
-			}
+			waiting = append(waiting, q)
 		}
 	}
-	if moved && len(merged) > 0 {
-		n.expirePending(addr, merged[len(merged)-1].message.Seq)
-	}
+	clear(s.deferred[len(waiting):])
+	s.deferred = waiting
 }

@@ -90,6 +90,8 @@ type peer struct {
 	lastSeen, lastSent time.Time
 }
 type session struct {
+	deferred                              []*pending
+	sentHigh                              map[string]int64
 	advertiserID                          uint64
 	autoFood                              bool
 	foodOrder                             int32
