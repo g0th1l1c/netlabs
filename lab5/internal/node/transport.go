@@ -317,6 +317,12 @@ func (n *Node) rawSend(m p.Message, addr *net.UDPAddr) bool {
 	}
 	_ = n.conn.SetWriteDeadline(time.Now().Add(10 * time.Millisecond))
 	_, err = n.conn.WriteToUDP(data, addr)
+	if err == nil && n.s != nil && m.Kind != p.Ack && m.Kind != p.Discover && m.Kind != p.AnnouncementMsg {
+		key := addr.String()
+		if m.Seq > n.s.sentHigh[key] {
+			n.s.sentHigh[key] = m.Seq
+		}
+	}
 	if n.s != nil {
 		if peer := n.s.peers[addr.String()]; peer != nil {
 			peer.lastSent = time.Now()
@@ -345,7 +351,7 @@ func (n *Node) send(m p.Message, addr *net.UDPAddr) error {
 	if n.s != s {
 		return errors.New("сессия завершена")
 	}
-	return n.expirePending(addr, m.Seq)
+	return n.expirePending(addr, s.sentHigh[addr.String()])
 }
 
 func (n *Node) enqueue(item *pending) error {
@@ -367,6 +373,9 @@ func (n *Node) enqueue(item *pending) error {
 			continue
 		}
 		if kind == m.Kind {
+			if q.message.Seq > m.Seq {
+				return nil
+			}
 			victim = k
 			break
 		}
@@ -375,8 +384,7 @@ func (n *Node) enqueue(item *pending) error {
 	if victim != "" && (s.pending[victim].message.Kind == m.Kind || count >= 64) {
 		delete(s.pending, victim)
 	} else if count >= 64 {
-		n.lastError = "Очередь UDP заполнена"
-		return errors.New(n.lastError)
+		return errors.New("Очередь UDP заполнена")
 	}
 	s.pending[pendingKey(dest, m.Seq)] = item
 	return nil
@@ -460,7 +468,7 @@ func (n *Node) active() bool {
 	return n.s != nil && n.s.joinAck && n.s.config != nil && n.s.state != nil
 }
 func newSession(name string) *session {
-	return &session{advertiserID: rand.Uint64(), name: name, peers: make(map[string]*peer), windows: make(map[string]*window), pending: make(map[string]*pending), statusSeq: make(map[int32]int64), roleOrder: -1, handoffState: -1, handoffRole: -1, started: time.Now()}
+	return &session{sentHigh: make(map[string]int64), advertiserID: rand.Uint64(), name: name, peers: make(map[string]*peer), windows: make(map[string]*window), pending: make(map[string]*pending), statusSeq: make(map[int32]int64), roleOrder: -1, handoffState: -1, handoffRole: -1, started: time.Now()}
 }
 func (n *Node) requireActive() error {
 	if !n.active() {
